@@ -277,8 +277,33 @@ uv run python -m app.guard.access_code show       # 只显示：是否已设置�
 ```
 
 应用在 5 秒内自动读到新文件，无需重启。输入时不区分大小写、全角半角，空格和
-连字符可有可无。错误尝试全站合计每分钟超过 30 次（`config/limits.yaml` 的
-`access_code`）时会暂时拒绝所有尝试。码怎么发给社员还没定（见附录）。
+连字符可有可无。错误尝试按来源 IP 哈希计数：同一来源每分钟错 10 次就暂时
+拒绝该来源（别人不受影响）；全站合计每分钟 30 次是兜底，超过时暂时拒绝所有
+尝试（都在 `config/limits.yaml` 的 `access_code`）。
+
+代表已决定：**不定期更换**，只在泄露时换；通过公司内部公告发给社员。
+
+### 4.9 按 IP 哈希的每日会话上限
+
+同一来源每个 UTC 日最多开始 20 个「反映意见 / 系统反馈」会话（查询进度不计）。
+超过时显示双语的「今天已达上限，请明天再来」页面。来源 IP 只在内存里用每日
+轮换的随机盐值做哈希，计数也只在内存，换盐时清零；日志里既没有 IP 也没有哈希。
+
+**注意：公司出口 IP 共用的风险。**如果很多社员从同一个公司网络（同一个出口
+IP）访问，他们共用这 20 次。社员反映「今天已达上限」时，调高上限：
+
+```sh
+# 在 ~/.config/pheni/pheni.env 里加一行（然后重启 app）：
+PHENI_LIMIT_RATE_SESSIONS_PER_IP_HASH_PER_DAY=100
+# 或改 config/limits.yaml 的 rate.sessions_per_ip_hash_per_day（走 PR）。0 = 关闭。
+```
+
+来源 IP 的取法：Funnel（tailscaled）把公网客户端 IP 写进 `X-Forwarded-For`，
+Caddy 只信任本机回环地址并在后面追加，app 只在直接对端是回环地址时才读这个头，
+取最右边一个不可信的地址。拿不到可用地址时（比如本机 curl，或 Funnel 用了
+`--tcp` 模式）不做按 IP 的限制，只记事件 `guard.ip_unknown`。可信代理列表可用
+`PHENI_TRUSTED_PROXIES`（逗号分隔的 IP/CIDR）修改，默认 `127.0.0.0/8,::1/128`。
+细节和已验证 / 未验证的部分见 `deploy/macos/funnel.md`。
 
 ---
 
@@ -338,7 +363,7 @@ Funnel 公网 URL 会返回 Tailscale 错误（或无响应），直到有人解
 - 检查 Caddy 配置：`caddy validate --config deploy/caddy/Caddyfile --adapter caddyfile`。
 - 若迁到 Cloudflare 之类会解密流量的代理：「第三方看不到内容」的承诺会被削弱，
   必须如实写进 `docs/for-members.md`（见 `deploy/macos/funnel.md` 末尾）。
-- 访问码：全员共享、手动更换（§4.8）；更换周期和发放方式待定（PROJECT_SPEC §12）。
+- 访问码：全员共享、手动更换（§4.8）；不定期更换，只在泄露时换；通过公司内部公告发放。
 
 ---
 
@@ -346,5 +371,4 @@ Funnel 公网 URL 会返回 Tailscale 错误（或无响应），直到有人解
 
 - `pheni draft` 的接入方式（API vs 手动粘贴）。
 - Mac mini 的内存和芯片 → 本地模型规模（需实测，PROJECT_SPEC §12）。
-- 访问码的更换周期和发放方式。
 - 对话语言已定：日中双语，社员在页面上自选；`PHENI_LANG` 只决定默认显示语言（默认 `ja`）。

@@ -29,7 +29,8 @@ Action = Literal[
 
 # Special pages a rejection can ask for instead of the current view.
 # "access_code": the access-code entry page (shown with the error, if any).
-GuardView = Literal["busy", "maintenance", "access_code"]
+# "daily_limit": the per-IP-hash daily session quota is used up.
+GuardView = Literal["busy", "maintenance", "access_code", "daily_limit"]
 
 # Overall service state shown on GET /status (no counts: nothing that could
 # help de-anonymise a member).

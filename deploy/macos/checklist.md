@@ -73,6 +73,10 @@ member the URL. Every item is either a command to run or a thing to verify.
   `pheni decrypt --identity` on the representative's own machine.
 - [ ] The wrappers refuse to start if the env file is group/world readable or
   contains an `AGE-SECRET-KEY` — trust that, don't work around it.
+- [ ] Funnel uses the **HTTP proxy form** (`tailscale funnel 8088`, not
+  `--tcp` / `--tls-terminated-tcp`), so the per-IP daily quota sees client
+  addresses. Do the one-time end-to-end check in `funnel.md` → "Client
+  address".
 - [ ] A members' **access code is set** (the app refuses to start without one):
   `uv run python -m app.guard.access_code show` says `access code: set`. Only
   its hash is on disk; set / rotate it as in `docs/handover.md` §4.8.

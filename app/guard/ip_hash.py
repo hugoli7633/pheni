@@ -56,7 +56,11 @@ class DailyIpSessionQuota:
         self._counts: dict[str, int] = {}
 
     def try_start(self, ip: str) -> bool:
-        key = self._hasher.hash_ip(ip)
+        return self.try_start_hashed(self._hasher.hash_ip(ip))
+
+    def try_start_hashed(self, key: str) -> bool:
+        """Like :meth:`try_start` for a key already hashed with this hasher
+        (the guard hashes the client address once per request)."""
         if self._hasher.day != self._day:
             self._counts = {}
             self._day = self._hasher.day
@@ -65,6 +69,10 @@ class DailyIpSessionQuota:
             return False
         self._counts[key] = used + 1
         return True
+
+    @property
+    def limit(self) -> int:
+        return self._limit
 
     def __repr__(self) -> str:
         return f"DailyIpSessionQuota(limit={self._limit}, keys={len(self._counts)})"

@@ -224,3 +224,98 @@ def test_caddy_validate() -> None:
         timeout=120,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_trusted_proxies_is_loopback_only() -> None:
+    """Caddy may only trust tailscaled on this machine (app/guard/ip_rate.py)."""
+    lines = [line for line in _directive_lines() if line.startswith("trusted_proxies")]
+    assert lines == ["trusted_proxies 127.0.0.1/32 ::1/128"]
+
+
+def _non_loopback_address() -> str | None:
+    """A local address that is not loopback (no packet is sent)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))  # TEST-NET-1, never routed
+        except OSError:
+            return None
+        addr = s.getsockname()[0]
+    return None if addr.startswith("127.") or addr == "0.0.0.0" else addr  # noqa: S104
+
+
+@pytest.mark.skipif(
+    shutil.which("caddy") is None,
+    reason="caddy binary not on PATH; see deploy/README.md for the validate command",
+)
+def test_forwarded_for_live(tmp_path: Path) -> None:
+    """What the app receives as X-Forwarded-For through the real Caddyfile.
+
+    From loopback (tailscaled in production) Caddy appends its peer to the
+    header tailscaled set; from any other peer it replaces the header with
+    that peer, so a client that reaches Caddy directly cannot inject one.
+    """
+    caddy = shutil.which("caddy")
+    assert caddy is not None
+    seen: list[str] = []
+
+    class Upstream(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            seen.append(", ".join(self.headers.get_all("X-Forwarded-For") or []))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        caddy_port = probe.getsockname()[1]
+    env = {
+        **os.environ,
+        "PHENI_DATA_DIR": str(tmp_path),
+        "PHENI_CADDY_ROOT": str(CADDY_DIR),
+        "PHENI_APP_UPSTREAM": f"127.0.0.1:{upstream.server_address[1]}",
+        "PHENI_HTTP_PORT": str(caddy_port),
+    }
+    proc = subprocess.Popen(  # noqa: S603
+        [caddy, "run", "--config", str(CADDYFILE), "--adapter", "caddyfile"],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    def get(host: str, xff: str | None) -> None:
+        req = urllib.request.Request(f"http://{host}:{caddy_port}/")  # noqa: S310
+        if xff is not None:
+            req.add_header("X-Forwarded-For", xff)
+        with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
+            resp.read()
+
+    try:
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                get("127.0.0.1", "203.0.113.9")
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    pytest.fail("caddy did not come up in time")
+                time.sleep(0.3)
+        assert seen[-1] == "203.0.113.9, 127.0.0.1"
+        get("127.0.0.1", None)
+        assert seen[-1] == "127.0.0.1"
+        lan = _non_loopback_address()
+        if lan is not None:
+            get(lan, "203.0.113.9")
+            assert seen[-1] == lan, "an untrusted peer's header must be replaced"
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        upstream.shutdown()

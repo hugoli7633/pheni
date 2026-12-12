@@ -54,6 +54,14 @@
 	reverse_proxy {$PHENI_APP_UPSTREAM:127.0.0.1:8000} {
 		# Keep a failing upstream out of rotation briefly.
 		fail_duration 10s
+		# Client address for the per-IP-hash quota (app/guard/ip_rate.py).
+		# Our peer for Funnel traffic is tailscaled on loopback, which sets
+		# X-Forwarded-For to the public client IP (dropping whatever the
+		# client sent). Trusting loopback makes Caddy append to that header
+		# instead of replacing it with 127.0.0.1. Any other peer (e.g. a
+		# tailnet device talking to :8088 directly) is untrusted: Caddy then
+		# replaces the header with that peer's address. Nothing is logged.
+		trusted_proxies 127.0.0.1/32 ::1/128
 	}
 
 	# App down or erroring (502/503/504): same maintenance page, forced 503.

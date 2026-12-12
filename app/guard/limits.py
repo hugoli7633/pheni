@@ -28,7 +28,9 @@ class LimitsConfigError(ValueError):
 @dataclass(frozen=True)
 class RateLimits:
     per_session_seconds_between_messages: float = 3.0
-    sessions_per_ip_hash_per_day: int = 20  # P2 step 2 (IP-hash layer)
+    # New opinion / feedback sessions per client-address hash per UTC day
+    # (app.guard.ip_rate). 0 disables the per-IP quota.
+    sessions_per_ip_hash_per_day: int = 20
 
 
 @dataclass(frozen=True)
@@ -75,6 +77,8 @@ class AccessCodeLimits:
     # Failed (or in-flight) code attempts per minute, all members together;
     # beyond it every attempt is refused for a moment. 0 = no limit.
     max_failures_per_minute: int = 30
+    # Same, per client-address hash (one person cannot block everyone).
+    max_failures_per_ip_per_minute: int = 10
     # access_code.json is checked for changes at most this often.
     reread_seconds: float = 5.0
     # `set`: how long the previous code keeps working after a rotation.

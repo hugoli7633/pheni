@@ -1,0 +1,8 @@
+{# Shown in every language at once, like the busy page. Never echoes input. #}
+{% for lt in all_t %}
+<section class="bilingual" lang="{{ lt.html_lang }}">
+  {% if loop.first %}<h1 data-autofocus tabindex="-1">{{ lt.daily_limit.heading }}</h1>{% else %}<h2>{{ lt.daily_limit.heading }}</h2>{% endif %}
+  <p>{{ lt.daily_limit.body }}</p>
+</section>
+{% endfor %}
+<p><a class="button" href="/">{{ t.daily_limit.home }}</a></p>
