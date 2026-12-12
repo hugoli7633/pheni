@@ -21,7 +21,15 @@
 
 	# Maintenance flag: the presence of this file is the switch, its content
 	# is ignored (see deploy/README.md).
-	@flagged file {$PHENI_DATA_DIR:/srv/pheni/data}/maintenance.flag
+	#
+	# The matcher needs an explicit `root`: it resolves `try_files` relative to
+	# {http.vars.root}, which is only set by the `root` directive INSIDE
+	# handle @flagged below — i.e. after this matcher has already run. Without
+	# an explicit root the absolute path is joined onto the CWD and never
+	# matches (verified against caddy v2.11.9, modules/caddyhttp/fileserver).
+	@flagged file maintenance.flag {
+		root {$PHENI_DATA_DIR:/srv/pheni/data}
+	}
 
 	# Flag present: serve the static maintenance page for EVERY path, 503.
 	# `templates` fills in the {{ include ... }} placeholders, `file_server`

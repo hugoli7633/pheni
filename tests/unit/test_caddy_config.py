@@ -1,13 +1,21 @@
 """Static checks on deploy/caddy/Caddyfile + the maintenance page, plus
-`caddy validate` when a caddy binary is on PATH (skipped with a reason
-otherwise -- this lives in tests/unit, not tests/privacy)."""
+`caddy validate`/`caddy adapt`/live-server checks when a caddy binary is on
+PATH (skipped with a reason otherwise -- this lives in tests/unit, not
+tests/privacy)."""
 
 from __future__ import annotations
 
+import http.server
+import json
 import os
 import re
 import shutil
+import socket
 import subprocess  # noqa: S404
+import threading
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -46,6 +54,41 @@ def test_maintenance_flag_path_is_env_configurable() -> None:
     assert "maintenance.flag" in text
 
 
+def test_maintenance_matcher_uses_explicit_root() -> None:
+    """Regression: the `file` matcher must carry an explicit root.
+
+    Caddy joins each `try_files` entry onto the matcher's root. Without an
+    explicit root it defaults to `{http.vars.root}`, which is only set by the
+    `root` directive INSIDE `handle @flagged` -- i.e. after the matcher has
+    already run -- so it falls back to the CWD and an absolute
+    maintenance.flag path never matches (the flag was silently ignored).
+    """
+    caddy = shutil.which("caddy")
+    if caddy is None:
+        pytest.skip("caddy binary not on PATH")
+    env = {
+        **os.environ,
+        "PHENI_DATA_DIR": "/tmp/pheni-matcher-test",
+        "PHENI_CADDY_ROOT": str(CADDY_DIR),
+        "PHENI_APP_UPSTREAM": "127.0.0.1:8000",
+    }
+    proc = subprocess.run(  # noqa: S603
+        [caddy, "adapt", "--config", str(CADDYFILE), "--adapter", "caddyfile"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr
+    cfg = json.loads(proc.stdout)
+    routes = cfg["apps"]["http"]["servers"]["srv0"]["routes"]
+    flagged = [r for r in routes if any("file" in m for m in r.get("match", []))]
+    assert len(flagged) == 1, "expected exactly one file-matcher route"
+    file_matcher = next(m["file"] for m in flagged[0]["match"] if "file" in m)
+    assert file_matcher["root"] == "/tmp/pheni-matcher-test"
+    assert file_matcher["try_files"] == ["maintenance.flag"]
+
+
 def test_handle_errors_covers_upstream_failures() -> None:
     text = CADDYFILE.read_text(encoding="utf-8")
     assert re.search(r"handle_errors\s+502\s+503\s+504\b", text)
@@ -67,6 +110,97 @@ def test_maintenance_page_is_self_contained_and_bilingual() -> None:
     info = (CADDY_DIR / "maintenance_info.html").read_text(encoding="utf-8")
     assert info.strip()
     assert "<script" not in info
+
+
+@pytest.mark.skipif(
+    shutil.which("caddy") is None,
+    reason="caddy binary not on PATH; see deploy/README.md for the validate command",
+)
+def test_maintenance_flag_live_503_and_recovery(tmp_path: Path) -> None:
+    """End-to-end regression: the flag must actually flip Caddy to 503.
+
+    Runs the real Caddyfile against a throwaway upstream and data dir:
+    no flag -> 200 from upstream, flag present -> 503 maintenance page,
+    flag removed -> 200 again.
+    """
+    caddy = shutil.which("caddy")
+    assert caddy is not None
+
+    class Upstream(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802  (http.server API name)
+            body = b"UPSTREAM-OK"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:  # keep test output clean
+            pass
+
+    upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    upstream_port = upstream.server_address[1]
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        caddy_port = probe.getsockname()[1]
+
+    env = {
+        **os.environ,
+        "PHENI_DATA_DIR": str(tmp_path),
+        "PHENI_CADDY_ROOT": str(CADDY_DIR),
+        "PHENI_APP_UPSTREAM": f"127.0.0.1:{upstream_port}",
+        "PHENI_HTTP_PORT": str(caddy_port),
+    }
+    proc = subprocess.Popen(  # noqa: S603
+        [caddy, "run", "--config", str(CADDYFILE), "--adapter", "caddyfile"],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    def get(url: str) -> tuple[int, str]:
+        try:
+            # url is built from a localhost port, not user input.
+            with urllib.request.urlopen(url, timeout=5) as resp:  # noqa: S310
+                return resp.status, resp.read().decode("utf-8")
+        except urllib.error.HTTPError as err:
+            return err.code, err.read().decode("utf-8")
+
+    url = f"http://127.0.0.1:{caddy_port}/"
+    try:
+        deadline = time.monotonic() + 20
+        status = body = None
+        while status is None:
+            try:
+                status, body = get(url)
+            except OSError:
+                if time.monotonic() > deadline:
+                    stderr = proc.stderr.read() if proc.stderr else ""
+                    pytest.fail(f"caddy did not come up in time; stderr:\n{stderr}")
+                time.sleep(0.3)
+        assert status == 200, body
+        assert body == "UPSTREAM-OK"
+
+        (tmp_path / "maintenance.flag").write_text("", encoding="utf-8")
+        status, body = get(url)
+        assert status == 503, body
+        assert "UPSTREAM-OK" not in body  # the app was not involved
+        assert 'lang="ja"' in body and 'lang="zh"' in body  # bilingual page
+
+        (tmp_path / "maintenance.flag").unlink()
+        status, body = get(url)
+        assert status == 200, body
+        assert body == "UPSTREAM-OK"
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        upstream.shutdown()
 
 
 @pytest.mark.skipif(

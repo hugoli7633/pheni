@@ -88,8 +88,8 @@ def _run_wrapper(
 @pytest.mark.parametrize(
     ("template", "placeholders"),
     [
-        (APP_TEMPLATE, ("__REPO__", "__DATA_DIR__", "__UV__")),
-        (CADDY_TEMPLATE, ("__REPO__", "__DATA_DIR__", "__CADDY__")),
+        (APP_TEMPLATE, ("__REPO__", "__DATA_DIR__", "__UV__", "__ENV_FILE__")),
+        (CADDY_TEMPLATE, ("__REPO__", "__DATA_DIR__", "__CADDY__", "__ENV_FILE__")),
     ],
 )
 def test_templates_contain_all_placeholders(template: Path, placeholders: tuple[str, ...]) -> None:
@@ -143,7 +143,7 @@ def test_dry_run_renders_valid_plists_without_changing_home(
         parsed = plistlib.loads(plist_path.read_bytes())
         by_label[parsed["Label"]] = parsed
         raw_text = plist_path.read_text(encoding="utf-8")
-        for placeholder in ("__REPO__", "__DATA_DIR__", "__UV__", "__CADDY__"):
+        for placeholder in ("__REPO__", "__DATA_DIR__", "__UV__", "__CADDY__", "__ENV_FILE__"):
             assert placeholder not in raw_text, f"{placeholder} survived rendering"
 
     assert set(by_label) == {"com.pheni.app", "com.pheni.caddy"}
@@ -152,15 +152,39 @@ def test_dry_run_renders_valid_plists_without_changing_home(
     assert app["KeepAlive"] is True and app["RunAtLoad"] is True
     assert app["StandardOutPath"].endswith("/logs/app.log")
     assert app["EnvironmentVariables"]["PHENI_UV"]
+    # The env-file path must be baked in: launchd cannot source it itself.
+    assert app["EnvironmentVariables"]["PHENI_ENV_FILE"].endswith("pheni.env")
     caddy = by_label["com.pheni.caddy"]
     assert caddy["StandardOutPath"] == "/dev/null"
     assert caddy["StandardErrorPath"].endswith("/logs/caddy.log")
     assert caddy["EnvironmentVariables"]["PHENI_CADDY"]
+    assert caddy["EnvironmentVariables"]["PHENI_ENV_FILE"].endswith("pheni.env")
 
     # --dry-run must not create anything under $HOME (no launchctl either).
     assert not (home / "Library").exists()
     assert "launchctl bootstrap" in result.stdout
     assert "launchctl bootout" in result.stdout
+
+
+def test_dry_run_bakes_custom_env_file_path(tmp_path: Path) -> None:
+    """PHENI_ENV_FILE must reach the rendered plist: launchd cannot source it."""
+    home = tmp_path / "home"
+    home.mkdir()
+    custom_env = tmp_path / "elsewhere" / "custom.env"
+    custom_env.parent.mkdir()
+    custom_env.write_text("", encoding="utf-8")
+    result = subprocess.run(  # noqa: S603
+        [str(INSTALL_SH), "--dry-run"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "HOME": str(home), "PHENI_ENV_FILE": str(custom_env)},
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    for raw in RENDERED_PLIST.findall(result.stdout):
+        parsed = plistlib.loads(Path(raw).read_bytes())
+        assert parsed["EnvironmentVariables"]["PHENI_ENV_FILE"] == str(custom_env)
 
 
 # --- wrapper guards ---------------------------------------------------------

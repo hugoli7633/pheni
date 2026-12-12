@@ -27,9 +27,11 @@ REPO_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
 UID_NUM=$(id -u)
 LAUNCH_AGENTS_DIR="$HOME/Library/LaunchAgents"
 DATA_DIR=${PHENI_DATA_DIR:-$HOME/.local/share/pheni}
-ENV_FILE=${PHENI_ENV_FILE:-$HOME/.config/pheni/pheni.env}
 UV_BIN=$(command -v uv 2>/dev/null || printf 'uv')
 CADDY_BIN=$(command -v caddy 2>/dev/null || printf 'caddy')
+# The wrappers read this; launchd cannot source the env file itself, so the
+# path is baked into the rendered plist (default: ~/.config/pheni/pheni.env).
+ENV_FILE=${PHENI_ENV_FILE:-$HOME/.config/pheni/pheni.env}
 
 # Escape a value for use in a sed s|...|g| replacement.
 sed_escape() {
@@ -40,6 +42,7 @@ REPO_ESC=$(sed_escape "$REPO_DIR")
 DATA_ESC=$(sed_escape "$DATA_DIR")
 UV_ESC=$(sed_escape "$UV_BIN")
 CADDY_ESC=$(sed_escape "$CADDY_BIN")
+ENV_ESC=$(sed_escape "$ENV_FILE")
 
 render() { # render <template> <output>
 	sed \
@@ -47,6 +50,7 @@ render() { # render <template> <output>
 		-e "s|__DATA_DIR__|$DATA_ESC|g" \
 		-e "s|__UV__|$UV_ESC|g" \
 		-e "s|__CADDY__|$CADDY_ESC|g" \
+		-e "s|__ENV_FILE__|$ENV_ESC|g" \
 		"$1" >"$2"
 }
 

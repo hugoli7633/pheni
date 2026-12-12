@@ -51,6 +51,17 @@ again — check `--help` for your version).
   client IP or request body lands on disk here either.
 - The app sets `PHENI_COOKIE_SECURE=1` behind this HTTPS front (the default).
 
+## After a reboot (honest note)
+
+The Funnel edge is always up, but this Mac is not: per-user LaunchAgents
+(`gui/$UID`) only start after the user logs in, and with FileVault on an
+Apple Silicon Mac the machine waits at the unlock screen after a power failure.
+So after an unplanned reboot the public URL answers with a Tailscale error (or
+nothing) until someone unlocks the Mac. See the trade-off and the two options
+(FileVault vs. auto-login) in [checklist.md](checklist.md) §1; after unlocking,
+verify with `launchctl print gui/$(id -u)/com.pheni.app` and
+`curl -fsS http://127.0.0.1:8088/healthz`.
+
 ## Honest note: proxies that decrypt (PROJECT_SPEC §9)
 
 The promise "no third party sees the conversation content" holds as long as

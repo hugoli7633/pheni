@@ -27,6 +27,29 @@ member the URL. Every item is either a command to run or a thing to verify.
   configure it to shut down / stay up through brownouts. A mini on a UPS plus
   `autorestart 1` survives a real outage without anyone touching it.
 
+- [ ] **Know what happens after an unplanned reboot — honest trade-off**:
+  per-user LaunchAgents (`gui/$UID`) only start **after that user logs in**.
+  With FileVault on an Apple Silicon Mac, a power failure boots the machine to
+  the unlock screen and it waits there for a password — so after an unplanned
+  reboot the services do **NOT** come back by themselves. Two options; the
+  representative decides which one this machine lives with:
+
+  - **(a) Keep FileVault, accept a manual unlock after power loss
+    (recommended).** `sudo pmset -a autorestart 1` still powers the machine
+    back on, but it parks at the unlock screen until someone types the
+    password. For *planned* restarts use `sudo fdesetup authrestart`, which
+    stores the unlock token for exactly one boot. The UPS above reduces how
+    often the unplanned case happens at all.
+  - **(b) Disable FileVault and enable automatic login.** The machine comes
+    all the way back with nobody present, but at-rest protection is weakened:
+    on disk there is only the outbox ciphertext and the hash-only ticket
+    index — but the age **public** key and the 0600 env file are on disk in
+    the clear too, and so is everything else (Python, venv, logs).
+
+  Whichever is chosen, write it down here and in `docs/for-members.md`: the
+  promise is "the service comes back after a power cut", and only (b) keeps
+  that promise literally.
+
 ## 2. Disk and network security
 
 - [ ] **FileVault on** (full-disk encryption — the outbox ciphertext at rest is
@@ -64,6 +87,18 @@ member the URL. Every item is either a command to run or a thing to verify.
 
 - [ ] `launchctl print gui/$(id -u)/com.pheni.app` and
       `.../com.pheni.caddy` both show `state = running`.
+- [ ] **After any reboot** (see the FileVault trade-off in §1): log in, then
+      check status before trusting the funnel URL again:
+
+      ```sh
+      launchctl print gui/$(id -u)/com.pheni.app   | grep -E 'state|pid'
+      launchctl print gui/$(id -u)/com.pheni.caddy | grep -E 'state|pid'
+      curl -fsS http://127.0.0.1:8088/healthz     # {"status":"ok",...}
+      ```
+
+      If a job shows no pid, `launchctl kickstart -k gui/$(id -u)/<label>`
+      restarts just that job; if both are missing, re-run `install.sh`
+      (idempotent).
 - [ ] **Maintenance flag test**: `touch {$PHENI_DATA_DIR}/maintenance.flag` →
       every URL serves the 503 maintenance page *even with the app stopped*
       (`launchctl kill SIGSTOP` is overkill; just `launchctl bootout` the app

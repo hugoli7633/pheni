@@ -31,6 +31,8 @@
 	<dict>
 		<key>PHENI_CADDY</key>
 		<string>__CADDY__</string>
+		<key>PHENI_ENV_FILE</key>
+		<string>__ENV_FILE__</string>
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>
