@@ -1,0 +1,35 @@
+<h1>{{ t.confirm.heading }}</h1>
+<p>{{ t.confirm.intro }}</p>
+<dl class="summary-card">
+  <dt>{{ t.confirm.summary_label }}</dt>
+  <dd class="summary">{{ reply.summary }}</dd>
+  {% if flow == "opinion" and reply.category %}
+  <dt>{{ t.confirm.category_label }}</dt>
+  <dd>{% for c in categories %}{% if c.id == reply.category %}{{ c.label }}{% endif %}{% endfor %}</dd>
+  {% endif %}
+</dl>
+{% if reply.degraded %}<p class="hint">{{ t.confirm.degraded_note }}</p>{% endif %}
+<form method="post" action="/confirm" hx-post="/confirm" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+  <button type="submit" name="action" value="confirm" class="primary" data-autofocus>{{ t.confirm.confirm }}</button>
+  {% include "_busy.html" %}
+</form>
+<form method="post" action="/confirm" hx-post="/confirm" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button, find textarea">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+  <fieldset>
+    <legend>{{ t.confirm.revise_legend }}</legend>
+    {% if reply.revisions_left %}
+    <label for="note">{{ t.confirm.revise_label }}</label>
+    <textarea id="note" name="note" rows="3" maxlength="{{ limits.max_input_chars }}" autocomplete="off" aria-describedby="revisions-left"></textarea>
+    <p id="revisions-left" class="hint">{{ t.confirm.revisions_left | replace('{n}', reply.revisions_left|string) }}</p>
+    <button type="submit" name="action" value="revise">{{ t.confirm.revise }}</button>
+    {% include "_busy.html" %}
+    {% else %}
+    <p class="hint">{{ t.confirm.no_revisions_left }}</p>
+    {% endif %}
+  </fieldset>
+</form>
+<form method="post" action="/confirm" hx-post="/confirm" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+  <button type="submit" name="action" value="abandon" class="secondary">{{ t.confirm.abandon }}</button>
+</form>

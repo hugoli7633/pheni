@@ -1,0 +1,118 @@
+# UI text (Japanese). Every user-visible string of the web layer lives here.
+# To add a language, copy this file to <lang>.yaml (e.g. zh.yaml) and set
+# PHENI_LANG=<lang>; missing keys fall back to ja.yaml.
+html_lang: ja
+app_name: フェニ酱
+tagline: 労働者過半数代表への意見を、匿名で整理してお届けするアシスタントです。
+
+privacy:
+  heading: データの扱い
+  points:
+    - ログインは不要です。名前・メールアドレス・IP アドレスは記録しません。
+    - 会話はサーバーのメモリ上にだけ置かれ、終了またはタイムアウトで消去されます。
+    - 保存されるのは、あなたが確認した匿名化済みの要約だけです。代表だけが復号できる形で暗号化されます。
+
+dev_banner: 開発モード：送信内容はメモリ上の仮ストレージに置かれ、暗号化保存されません。再起動で消えます。
+
+start:
+  heading: ご用件を選んでください
+  opinion: 意見を伝える
+  opinion_hint: 職場について気になっていることを、代表に匿名で伝えます。
+  status: 進捗を確認する
+  status_hint: 受付番号で、伝えた意見の進み具合を確認します。
+  feedback: このシステムへのフィードバック
+  feedback_hint: 使いにくかった点や改善案を匿名で送ります（意見とは別に扱います）。
+
+describe:
+  heading_opinion: 気になっていることを教えてください
+  heading_feedback: このシステムについてのご意見をどうぞ
+  intro_opinion: 何が起きているか、どんな影響があるか、どのくらいの頻度か、どうなってほしいかを、自由に書いてください。
+  intro_feedback: 使いにくかった点、わかりにくかった表現、改善のアイデアなどを自由に書いてください。
+  caution: 人名・部署名・日付などは書かなくても大丈夫です。書いた場合も、保存前の要約では取り除きます。
+  label: あなたのメッセージ
+  send: 送信
+  thinking: 考えています…（少し時間がかかることがあります）
+
+chat:
+  heading: もう少し教えてください
+  you: あなた
+  assistant: フェニ酱
+  answer_label: 回答
+  skip_hint: 答えたくない場合は「わからない」「答えたくない」と書いても大丈夫です。
+
+static_form:
+  heading: 要約を自分で書いてください
+  degraded_notice: 現在、自動で要約するしくみが使えません。お手数ですが、代表に伝えたい内容を、人名・部署名・日付など個人や出来事が特定できる情報を除いて、ご自身で短くまとめてください。
+  summary_label: 要約
+  summary_hint: 最大 {max} 文字。
+  category_legend: 分類
+  next: 確認画面へ
+
+confirm:
+  heading: この内容で送ってよいですか
+  intro: 代表に届くのは、下の要約と分類だけです。元の会話は保存されません。
+  summary_label: 要約
+  category_label: 分類
+  degraded_note: この要約はご自身で書かれたものです。代表が確認してから扱います。
+  confirm: この内容で送信する
+  revise_legend: 修正を依頼する
+  revise_label: どこを直したいですか（任意）
+  revise: 修正する
+  revisions_left: あと {n} 回修正できます。
+  no_revisions_left: これ以上は修正できません。送信するか、やめるかを選んでください。
+  abandon: 送信せずにやめる
+
+ticket:
+  heading_opinion: 受け付けました
+  heading_feedback: フィードバックを受け付けました
+  label: 受付番号
+  save_notice: この番号は自分で保存してください。システムでは再発行できません
+  how_to_use: この番号で、トップページの「進捗を確認する」から状況を確認できます。
+  copy_button: 番号をコピー
+  copied: コピーしました
+  home: トップへ戻る
+
+status:
+  heading: 進捗を確認する
+  label: 受付番号
+  hint: 例：ABCD-EFGH-JKMN
+  submit: 確認する
+  result_heading: 確認結果
+  unknown: この番号は見つかりませんでした。入力ミスがないか確認してください。
+  current: 現在の状況
+  labels:
+    received: 受付済み
+    discussing: 検討中
+    submitted_to_company: 会社に提出済み
+    answered: 会社から回答あり
+    closed: 完了
+
+ended:
+  heading: 終了しました
+  body: 会話の内容はサーバーのメモリから消去されました。
+  home: トップへ戻る
+
+expired:
+  notice: 会話の有効期限が切れたため、内容は消去されました。お手数ですが、最初からやり直してください。
+
+common:
+  abandon: やめる（内容を消去）
+  abandon_confirm_hint: やめると、ここまでの内容はすぐに消去されます。
+  back_home: トップへ戻る
+
+errors:
+  TASK_INVALID_EVENT: その操作は今はできません。画面の案内に従ってください。
+  TASK_EMPTY_INPUT: 内容を入力してください。
+  TASK_INPUT_TOO_LONG: 長すぎます。短くまとめてください。
+  TASK_INVALID_CATEGORY: 分類を選んでください。
+  TASK_REVISION_LIMIT: これ以上は修正できません。
+  TASK_SUBMIT_FAILED: 保存に失敗しました。少し待ってからもう一度「送信する」を押してください。
+  TASK_BUSY: 前の操作を処理中です。少しお待ちください。
+  WEB_CSRF: 画面の有効期限が切れました。もう一度操作してください。
+  WEB_BAD_REQUEST: 入力を受け付けられませんでした。
+  WEB_TOO_LARGE: 送信内容が大きすぎます。
+  WEB_INTERNAL: 問題が発生しました。少し待ってからやり直してください。
+
+footer:
+  commit: 公開ソースのコミット
+  source_note: このページのコードとプロンプトはすべて公開されています。

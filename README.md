@@ -6,7 +6,7 @@ anonymised summary that the member confirms before anything is kept.
 
 - Requirements: [PROJECT_SPEC.md](PROJECT_SPEC.md)
 - Rules for contributors and agents: [CLAUDE.md](CLAUDE.md)
-- Status: **P0** (skeleton, privacy test harness, local LLM client)
+- Status: **P1** (state machine, web UI, age-encrypted storage, tickets)
 
 ## Privacy constraints (enforced by `tests/privacy/`)
 
@@ -27,8 +27,9 @@ app/
   guard/           guard harness; P0: daily-salted IP hashing
   task/            state machine (P1); P0: in-memory session store
   llm/             OpenAI-compatible client, egress allowlist, input wrapping
-  storage/         age encryption, upload queue, ticket index (P1)
-  web/             FastAPI app: GET / and GET /healthz
+  storage/         age encryption, outbox, ticket index, submit hook
+  web/             FastAPI + Jinja2 + HTMX pages; locales/ (UI text), static/ (vendored htmx)
+scripts/           dev_run.sh, throwaway dev key + decrypt helpers
 prompts/           public per-state prompts (P1)
 config/            limits / categories / announcements tables
 cli/               representative's offline tools (P3)
@@ -60,6 +61,69 @@ python3.12 -m venv .venv && . .venv/bin/activate
 pip install -e . pytest ruff
 python -m app
 ```
+
+## Full local flow (development)
+
+Everything below stays on your machine. The age key here is a **throwaway
+test key**; the representative's real key pair is generated offline and only
+its public half is ever configured on a server.
+
+1. Start a local OpenAI-compatible model server, e.g. Ollama
+   (`ollama serve`, `ollama pull qwen2.5:7b-instruct`), and point the app at
+   it in `.env` (`PHENI_LLM_BASE_URL`, `PHENI_LLM_MODEL`). If your server does
+   not support `response_format: json_schema`, set
+   `PHENI_LLM_RESPONSE_FORMAT=json_object`.
+2. Generate a throwaway key pair. The private key goes to
+   `data/dev-keys/age-identity.key` (git-ignored, mode 0600, outside the
+   app's data dir); the public key is exported for this shell:
+
+   ```sh
+   eval "$(uv run python scripts/dev_keygen.py)"
+   # or, with the age CLI:  age-keygen -o data/dev-keys/age-identity.key
+   #   export PHENI_AGE_RECIPIENTS=$(age-keygen -y data/dev-keys/age-identity.key)
+   ```
+3. Run the app (plain HTTP on 127.0.0.1, so the cookie's Secure flag is off;
+   data goes to `data/dev/`):
+
+   ```sh
+   scripts/dev_run.sh                  # http://127.0.0.1:8000/
+   ```
+   Without a key at all: `PHENI_DEV_FAKE_STORAGE=1 scripts/dev_run.sh` keeps
+   submissions in memory and shows a yellow DEV banner.
+4. In the browser: 「意見を伝える」 → describe something → answer the
+   follow-up → check the anonymised summary (try 「修正する」 with a note) →
+   「この内容で送信する」 → note the ticket number. Then 「進捗を確認する」 with
+   that number shows 受付済み. Stop the model server mid-flow to see the
+   degraded static form.
+5. Check what was stored. Only `data/dev/outbox/*.age` (ciphertext) and
+   `data/dev/tickets.sqlite3` (ticket hash → status, date) exist. Decrypt
+   with the **test** identity:
+
+   ```sh
+   uv run python scripts/dev_decrypt.py
+   # or: age -d -i data/dev-keys/age-identity.key data/dev/outbox/<file>.age
+   ```
+   You get `{"schema", "ticket", "kind", "category", "summary", "degraded",
+   "date"}` and nothing the member typed verbatim.
+6. Clean up: `rm -rf data/dev data/dev-keys`.
+
+Production runs `python -m app` behind Caddy over HTTPS with
+`PHENI_COOKIE_SECURE=1` (the default) and the representative's real public
+key; it refuses to start without a valid `PHENI_AGE_RECIPIENTS`.
+
+### Web layer notes
+
+- Pages are server-rendered (Jinja2) and work without JavaScript; htmx 2.0.4
+  (vendored, SRI pinned, see `app/web/static/VENDOR.md`) swaps only `<main>`.
+  htmx's history cache is off so no page snapshot lands in `localStorage`.
+- Session id lives in an `HttpOnly; SameSite=Strict; Secure` cookie, set only
+  once the member picks an option. Every POST is checked for same-origin
+  (`Sec-Fetch-Site` / `Origin`) and carries an HMAC CSRF token. Responses are
+  `Cache-Control: no-store` with a strict CSP (`'self'` only).
+- All UI text is in `app/web/locales/ja.yaml`; add `zh.yaml` with the
+  translated keys and set `PHENI_LANG=zh`.
+- Guard (access code, rate limits, circuit breaker) plugs in at
+  `app/web/guard_hook.py` (P2); P1 allows everything.
 
 ## Test
 

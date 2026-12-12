@@ -1,0 +1,5 @@
+<form class="abandon" method="post" action="/abandon" hx-post="/abandon" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+  <button type="submit" class="secondary">{{ t.common.abandon }}</button>
+  <p class="hint">{{ t.common.abandon_confirm_hint }}</p>
+</form>
