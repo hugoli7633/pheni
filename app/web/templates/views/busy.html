@@ -1,0 +1,13 @@
+{# Shown in every language at once: the member may not have a session yet. #}
+{% for lt in all_t %}
+<section class="bilingual" lang="{{ lt.html_lang }}">
+  {% if loop.first %}<h1 data-autofocus tabindex="-1">{{ lt.busy.heading }}</h1>{% else %}<h2>{{ lt.busy.heading }}</h2>{% endif %}
+  <p>{{ lt.busy.body }}</p>
+</section>
+{% endfor %}
+{% if draft %}
+<label for="draft">{{ t.busy.draft_label }}</label>
+<textarea id="draft" rows="6" readonly>{{ draft }}</textarea>
+<p class="hint">{{ t.busy.draft_hint }}</p>
+{% endif %}
+<p><a class="button" href="/">{{ t.busy.retry }}</a></p>

@@ -11,6 +11,8 @@ import sys
 
 import uvicorn
 
+from app.config import load_settings
+from app.guard import LimitsConfigError, build_guard
 from app.logs import configure_logging
 from app.storage.submit_hook import StorageConfigError
 from app.web.main import create_app
@@ -22,8 +24,11 @@ def main() -> None:
         # Fails fast without a valid PHENI_AGE_RECIPIENTS (unless
         # PHENI_DEV_FAKE_STORAGE=1): never start in a state that cannot
         # encrypt what members submit.
-        app = create_app()
-    except StorageConfigError as e:
+        settings = load_settings()
+        # The Guard harness (PROJECT_SPEC.md section 3): limits from
+        # config/limits.yaml + PHENI_LIMIT_*, switches from control.json.
+        app = create_app(settings, guard=build_guard(settings))
+    except (StorageConfigError, LimitsConfigError) as e:
         sys.exit(f"pheni: {e}")
     uvicorn.run(
         app,

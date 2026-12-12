@@ -44,6 +44,9 @@ class LLMErrorCode(StrEnum):
     INVALID_JSON = "LLM_INVALID_JSON"
     SCHEMA_MISMATCH = "LLM_SCHEMA_MISMATCH"
     EGRESS_DENIED = "LLM_EGRESS_DENIED"
+    # Refusals by the Guard (app/guard/llm.py); the client never returns these.
+    CIRCUIT_OPEN = "LLM_CIRCUIT_OPEN"
+    BUDGET_EXHAUSTED = "LLM_BUDGET_EXHAUSTED"
 
 
 _RETRYABLE = {
@@ -63,6 +66,9 @@ class LLMResult[T: BaseModel]:
     error_code: LLMErrorCode | None
     attempts: int
     duration_ms: float
+    # Total tokens of the successful attempt as reported by the server's
+    # "usage" field (None when the server does not report it).
+    usage_tokens: int | None = None
 
     @property
     def ok(self) -> bool:
@@ -86,6 +92,17 @@ _FENCE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL)
 def _strip_fence(text: str) -> str:
     m = _FENCE.match(text)
     return m.group(1) if m else text.strip()
+
+
+def _usage_tokens(body: Any) -> int | None:
+    """``usage.total_tokens`` of an OpenAI-compatible response, if sane."""
+    try:
+        total = body["usage"]["total_tokens"]
+    except (KeyError, TypeError):
+        return None
+    if isinstance(total, bool) or not isinstance(total, int) or total < 0:
+        return None
+    return total
 
 
 class LLMClient:
@@ -139,7 +156,9 @@ class LLMClient:
             return {"type": "json_object"}
         return None
 
-    async def _attempt[T: BaseModel](self, payload: dict[str, Any], schema: type[T]) -> T:
+    async def _attempt[T: BaseModel](
+        self, payload: dict[str, Any], schema: type[T]
+    ) -> tuple[T, int | None]:
         try:
             resp = await asyncio.wait_for(
                 self._http.post("chat/completions", json=payload),
@@ -160,9 +179,11 @@ class LLMClient:
             raise _AttemptError(LLMErrorCode.HTTP_4XX)
 
         try:
-            content = resp.json()["choices"][0]["message"]["content"]
+            body = resp.json()
+            content = body["choices"][0]["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError) as e:
             raise _AttemptError(LLMErrorCode.BAD_RESPONSE) from e
+        usage = _usage_tokens(body)
         if not isinstance(content, str):
             raise _AttemptError(LLMErrorCode.BAD_RESPONSE)
 
@@ -171,7 +192,7 @@ class LLMClient:
         except ValueError as e:
             raise _AttemptError(LLMErrorCode.INVALID_JSON) from e
         try:
-            return schema.model_validate(data)
+            return schema.model_validate(data), usage
         except ValidationError as e:
             raise _AttemptError(LLMErrorCode.SCHEMA_MISMATCH) from e
 
@@ -204,7 +225,7 @@ class LLMClient:
         for attempt in range(1, total + 1):  # noqa: B007 - used after the loop
             t0 = time.perf_counter()
             try:
-                value = await self._attempt(payload, schema)
+                value, usage = await self._attempt(payload, schema)
             except _AttemptError as e:
                 code = e.code
                 log_event(
@@ -220,7 +241,13 @@ class LLMClient:
                 continue
             ms = (time.perf_counter() - start) * 1000
             log_event(logger, "llm.completion_ok", duration_ms=ms)
-            return LLMResult(value=value, error_code=None, attempts=attempt, duration_ms=ms)
+            return LLMResult(
+                value=value,
+                error_code=None,
+                attempts=attempt,
+                duration_ms=ms,
+                usage_tokens=usage,
+            )
 
         ms = (time.perf_counter() - start) * 1000
         log_event(

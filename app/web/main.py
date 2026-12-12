@@ -11,10 +11,14 @@ Routes (no conversation text ever goes into a URL, a cookie or a log):
     POST /confirm   confirm / revise (with note) / abandon
     POST /ticket    ticket status lookup (no LLM)
     POST /abandon   end the session now and wipe it
+    GET  /status    ok / busy / degraded / maintenance + commit hash (no counts)
     GET  /healthz
 
-Every POST passes the Guard hook (:mod:`app.web.guard_hook`; P1 allows all),
-a same-origin check and a CSRF token before the task engine sees it. Without
+Every POST (and GET /) passes the Guard hook (:mod:`app.web.guard_hook`;
+``python -m app`` passes :class:`app.guard.GuardChain`, tests default to
+AllowAll), a same-origin check and a CSRF token before the task engine sees
+it. A guard rejection re-renders the member's current view with a message,
+or a busy / maintenance page, or ends the session (off-topic limit). Without
 JavaScript the forms post normally and get a full page; with HTMX only
 ``<main>`` is swapped.
 
@@ -36,7 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
@@ -57,6 +61,7 @@ from app.task import (
     SessionNotFound,
     State,
     StaticFormInput,
+    TaskLimits,
     TicketQuery,
     View,
     build_engine,
@@ -64,7 +69,7 @@ from app.task import (
 from app.task.machine import ROLE_ASSISTANT, ROLE_MEMBER
 from app.task.session_store import InMemorySessionStore
 from app.version import resolve_commit_hash, short
-from app.web.guard_hook import Action, AllowAll, Guard
+from app.web.guard_hook import Action, AllowAll, Guard, GuardDecision, GuardHarness
 from app.web.i18n import load_locale, negotiate_lang
 from app.web.security import (
     CSRF_FIELD,
@@ -133,14 +138,20 @@ def create_app(
     if llm is _FROM_SETTINGS:
         owned_llm = LLMClient(settings.llm)
         llm = owned_llm
+    guard = guard or AllowAll()
+    harness = guard if isinstance(guard, GuardHarness) else None
+    if harness is not None and llm is not None:
+        # Circuit breaker + session budget around every LLM call.
+        llm = harness.wrap_llm(llm)
+    max_chars = getattr(guard, "max_message_chars", None)
     engine = build_engine(
         settings,
         store,
         llm=llm,
         submit_hook=storage.submit_hook,
         status_lookup=storage.status_lookup,
+        limits=TaskLimits(max_input_chars=max_chars) if isinstance(max_chars, int) else None,
     )
-    guard = guard or AllowAll()
     csrf = csrf or CsrfProtector()
     secure = settings.web.cookie_secure
     languages = engine.languages
@@ -176,12 +187,36 @@ def create_app(
     def errors(lang: str) -> dict[str, str]:
         return locales[engine.pick_lang(lang)]["errors"]
 
+    def is_live(sid: str) -> bool:
+        try:
+            store.attachment(sid)
+        except SessionNotFound:
+            return False
+        return True
+
+    def end_session(sid: str) -> None:
+        engine.end(sid)
+        if harness is not None:
+            harness.forget_session(sid)
+
+    def flow_of(sid: str) -> str | None:
+        try:
+            flow = engine.view(sid).flow
+        except SessionNotFound:
+            return None
+        return flow.value if flow is not None else None
+
+    if harness is not None:
+        harness.bind_sessions(is_live, flow_of)
+
     async def _sweeper() -> None:
         while True:
             await asyncio.sleep(settings.session_sweep_interval_s)
             n = store.sweep()
             if n:
                 log_event(logger, "session.expired_swept")
+            if harness is not None:
+                harness.prune()
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -238,6 +273,8 @@ def create_app(
         notice: str | None = None,
         status: int = 200,
         cookie: Callable[[Response], None] | None = None,
+        draft: str | None = None,
+        service_status: str | None = None,
     ) -> Response:
         transcript: list[tuple[str, str]] = []
         if sid is not None and reply is not None and reply.state == State.CLARIFY:
@@ -259,6 +296,10 @@ def create_app(
             "error": error,
             "notice": notice,
             "transcript": transcript,
+            # Text the member typed, given back after a guard rejection.
+            "draft": draft,
+            "service_status": service_status,
+            "all_t": [locales[x] for x in languages],
             "csrf_field": CSRF_FIELD,
             "csrf": csrf.session_token(sid) if sid else csrf.start_token(),
         }
@@ -332,30 +373,77 @@ def create_app(
         value = form.get(name)
         return value if isinstance(value, str) else ""
 
-    async def preflight(request: Request, action: Action) -> tuple[FormData, Response | None]:
-        """Guard, origin and size checks shared by every POST."""
-        form = await read_form(request)
-        decision = await guard.check(request, action)
-        if not decision.allowed:
-            code = decision.error_code or "WEB_BAD_REQUEST"
-            log_event(logger, "web.guard_rejected", error_code=code)
-            return form, render_start(
-                request,
-                error=errors(current_lang(request)).get(code),
-                status=decision.status_code,
+    def guard_rejected(request: Request, decision: GuardDecision, form: FormData) -> Response:
+        """Render a guard rejection: special page, ended session, or current view + message."""
+        code = decision.error_code or "WEB_BAD_REQUEST"
+        log_event(logger, "web.guard_rejected", error_code=code)
+        sid = request.cookies.get(SESSION_COOKIE)
+        lang = current_lang(request)
+        message = errors(lang).get(code)
+        if message is not None:
+            message = message.replace("{max}", str(engine.limits.max_input_chars))
+        draft = None
+        if decision.keep_draft:
+            draft = field_str(form, "text") or field_str(form, "note") or None
+        if decision.view is not None:
+            return render(
+                request, decision.view, lang=lang, draft=draft, status=decision.status_code
             )
+        if sid and is_live(sid):
+            if decision.end_session:
+                end_session(sid)
+                return render(
+                    request,
+                    View.ENDED.value,
+                    lang=lang,
+                    error=message,
+                    status=decision.status_code,
+                    cookie=lambda r: clear_session_cookie(r, secure=secure),
+                )
+            with contextlib.suppress(SessionNotFound):
+                reply = engine.view(sid)
+                return render(
+                    request,
+                    reply.view.value,
+                    lang=reply.lang,
+                    sid=sid,
+                    reply=reply,
+                    error=message,
+                    draft=draft,
+                    status=decision.status_code,
+                )
+        return render_start(request, error=message, status=decision.status_code)
+
+    async def preflight(
+        request: Request, action: Action
+    ) -> tuple[FormData, Response | None, GuardDecision | None]:
+        """Size, origin and guard checks shared by every POST.
+
+        Origin first: a cross-site request must not move any guard counter.
+        An allowed decision may carry a lease the caller must release.
+        """
+        form = await read_form(request)
         if not same_origin(request):
             log_event(logger, "web.csrf_rejected", error_code="WEB_CROSS_SITE")
-            return form, render_start(
-                request, error=errors(current_lang(request))["WEB_CSRF"], status=403
+            return (
+                form,
+                render_start(request, error=errors(current_lang(request))["WEB_CSRF"], status=403),
+                None,
             )
-        return form, None
+        decision = await guard.check(request, action)
+        if not decision.allowed:
+            return form, guard_rejected(request, decision, form), None
+        return form, None, decision
+
+    def release(decision: GuardDecision | None) -> None:
+        if decision is not None and decision.lease is not None:
+            decision.lease.release()
 
     async def session_event(
         request: Request, action: Action, make_event: Callable[[FormData], Event | None]
     ) -> Response:
         try:
-            form, rejected = await preflight(request, action)
+            form, rejected, decision = await preflight(request, action)
         except _BadForm as e:
             log_event(logger, "web.bad_form", error_code=e.code)
             return render_start(
@@ -363,6 +451,17 @@ def create_app(
             )
         if rejected is not None:
             return rejected
+        try:
+            return await _session_event(request, form, decision, make_event)
+        finally:
+            release(decision)
+
+    async def _session_event(
+        request: Request,
+        form: FormData,
+        decision: GuardDecision | None,
+        make_event: Callable[[FormData], Event | None],
+    ) -> Response:
         sid = request.cookies.get(SESSION_COOKIE)
         if not sid:
             return expired(request)
@@ -391,18 +490,37 @@ def create_app(
                     error=errors(reply.lang)["WEB_BAD_REQUEST"],
                     status=400,
                 )
+            lease = decision.lease if decision is not None else None
+            if lease is not None and not await lease.acquire():
+                # Waited too long for an LLM slot.
+                return render(
+                    request,
+                    "busy",
+                    lang=current_lang(request),
+                    draft=field_str(form, "text") or field_str(form, "note") or None,
+                    status=503,
+                )
             reply = await engine.handle(sid, event)
         except SessionNotFound:
             return expired(request)
+        if reply.ended and harness is not None:
+            harness.forget_session(sid)
         return render_reply(request, sid, reply)
 
     # ------------------------------------------------------------ routes
 
     @app.get("/", response_class=HTMLResponse)
     async def index(request: Request) -> Response:
+        decision = await guard.check(request, "view")
+        release(decision)
+        if not decision.allowed:
+            return guard_rejected(request, decision, FormData())
         sid = request.cookies.get(SESSION_COOKIE)
         if not sid:
-            return render_start(request)
+            notice = None
+            if decision.notice_code:
+                notice = errors(request_lang(request)).get(decision.notice_code)
+            return render_start(request, notice=notice)
         try:
             reply = engine.view(sid)
         except SessionNotFound:
@@ -412,7 +530,7 @@ def create_app(
     @app.post("/start")
     async def start(request: Request) -> Response:
         try:
-            form, rejected = await preflight(request, "start")
+            form, rejected, decision = await preflight(request, "start")
         except _BadForm as e:
             log_event(logger, "web.bad_form", error_code=e.code)
             return render_start(
@@ -420,6 +538,7 @@ def create_app(
             )
         if rejected is not None:
             return rejected
+        release(decision)  # starting a session never calls the LLM
         if not csrf.check_start(field_str(form, CSRF_FIELD)):
             log_event(logger, "web.csrf_rejected", error_code="WEB_CSRF")
             return render_start(
@@ -437,7 +556,7 @@ def create_app(
             )
         old = request.cookies.get(SESSION_COOKIE)
         if old:
-            engine.end(old)  # one live session per browser
+            end_session(old)  # one live session per browser
         sid, _ = engine.start(lang)
         reply = await engine.handle(sid, ChooseEntry(entry))  # type: ignore[arg-type]
         response = render_reply(request, sid, reply)
@@ -447,7 +566,7 @@ def create_app(
     @app.post("/lang")
     async def switch_lang(request: Request) -> Response:
         try:
-            form, rejected = await preflight(request, "lang")
+            form, rejected, decision = await preflight(request, "lang")
         except _BadForm as e:
             log_event(logger, "web.bad_form", error_code=e.code)
             return render_start(
@@ -455,6 +574,7 @@ def create_app(
             )
         if rejected is not None:
             return rejected
+        release(decision)
         if not csrf.check_start(field_str(form, CSRF_FIELD)):
             log_event(logger, "web.csrf_rejected", error_code="WEB_CSRF")
             return render_start(
@@ -505,6 +625,22 @@ def create_app(
     @app.post("/abandon")
     async def abandon(request: Request) -> Response:
         return await session_event(request, "abandon", lambda f: Abandon())
+
+    @app.get("/status", response_class=HTMLResponse)
+    async def status(request: Request) -> Response:
+        """Service state for members; deliberately no counts of any kind."""
+        state = harness.status() if harness is not None else "ok"
+        lang = request_lang(request)
+        if "application/json" in request.headers.get("accept", ""):
+            return JSONResponse({"status": state, "commit": commit})
+        return render(
+            request,
+            "service_status",
+            lang=lang,
+            notice=None,
+            status=200,
+            service_status=state,
+        )
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

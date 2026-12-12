@@ -9,7 +9,7 @@
 <form method="post" action="/message" hx-post="/message" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button, find textarea">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
   <label for="text">{{ t.describe.label }}</label>
-  <textarea id="text" name="text" rows="8" maxlength="{{ limits.max_input_chars }}" required autocomplete="off" data-autofocus></textarea>
+  <textarea id="text" name="text" rows="8" maxlength="{{ limits.max_input_chars }}" required autocomplete="off" data-autofocus>{{ draft or '' }}</textarea>
   <button type="submit" class="primary">{{ t.describe.send }}</button>
   {% include "_busy.html" %}
 </form>

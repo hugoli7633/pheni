@@ -1,0 +1,7 @@
+<h1>{{ t.service_status.heading }}</h1>
+<p class="service-status" id="service-status" data-status="{{ service_status }}">
+  <strong>{{ t.service_status.states[service_status] }}</strong>
+</p>
+<p>{{ t.service_status.explain[service_status] }}</p>
+<p>{{ t.footer.commit }}: <span id="status-commit">{{ commit_html }}</span></p>
+<p><a class="button" href="/">{{ t.common.back_home }}</a></p>
