@@ -21,7 +21,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from app.config import StorageSettings
-from app.storage.crypto import ENV_RECIPIENTS, encrypt, load_recipients
+from app.storage.crypto import ENV_RECIPIENTS, RecipientConfigError, encrypt, load_recipients
 from app.storage.queue import EncryptedOutbox
 from app.storage.tickets import TICKET_ALPHABET, TICKET_LENGTH, TicketIndex, new_ticket_id
 from app.task.submit import InMemorySubmitHook, Submission, SubmitHook, TicketStatusLookup
@@ -167,16 +167,27 @@ def fake_storage() -> StorageBackend:
 
 
 def _validated_recipients() -> list[str]:
+    # The configured values may include a private key pasted by mistake, so
+    # nothing derived from them may reach the exception chain. The original
+    # error is deliberately not chained (no "from e", and the raise happens
+    # outside the except block so __context__ stays empty); only our own
+    # position-only RecipientConfigError message is carried over.
+    detail: str | None = None
+    recipients: list[str] = []
     try:
         recipients = load_recipients()
-        # load_recipients checks the prefix; parsing + a probe encryption
-        # rejects keys that look right but are not valid age recipients.
+        # load_recipients parses each key; a probe encryption is a final check
+        # that the set is usable.
         encrypt(b"probe", recipients)
-    except Exception as e:
+    except RecipientConfigError as e:
+        detail = str(e)
+    except Exception as e:  # noqa: BLE001 - reported by type only
+        detail = f"probe encryption failed ({type(e).__name__})"
+    if detail is not None:
         raise StorageConfigError(
-            f"{ENV_RECIPIENTS} is missing or invalid: set the representative's age public "
-            "key(s) (age1...), or PHENI_DEV_FAKE_STORAGE=1 for local development"
-        ) from e
+            f"{ENV_RECIPIENTS} is missing or invalid ({detail}): set the representative's "
+            "age public key(s) (age1...), or PHENI_DEV_FAKE_STORAGE=1 for local development"
+        )
     return recipients
 
 
