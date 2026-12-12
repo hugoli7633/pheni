@@ -19,6 +19,13 @@ privacy:
 
 dev_banner: 开发模式：提交的内容只存放在内存中的临时存储里，不会加密保存，重启后即消失。
 
+access:
+  heading: 请输入访问码
+  intro: 本服务仅限公司员工使用。请输入代表告知的共用访问码。访问码不与你个人关联，也不会被记录。
+  label: 访问码
+  hint: 例：abcd-efgh-jkmn（不区分大小写，连字符和空格可有可无）
+  submit: 下一步
+
 start:
   heading: 请选择你要做的事
   opinion: 反映意见
@@ -127,6 +134,10 @@ errors:
   GUARD_MAINTENANCE: 系统正在维护中。
   GUARD_READ_ONLY: 目前只能查询受理编号的进度，意见受理暂停中。
   GUARD_PAUSED: 目前暂停受理新的请求，请稍后再来。
+  GUARD_ACCESS_DENIED: 访问码不正确。请再确认一下收到的访问码。
+  GUARD_ACCESS_THROTTLED: 当前访问较多。请等待约 1 分钟后再试。
+  GUARD_ACCESS_UNAVAILABLE: 暂时无法验证访问码。请稍后再试。
+  GUARD_ACCESS_REQUIRED: 请先输入访问码。
 
 busy:
   heading: 现在有点忙

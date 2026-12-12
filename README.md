@@ -133,9 +133,90 @@ key; it refuses to start without a valid `PHENI_AGE_RECIPIENTS`.
 ## Representative CLI
 
 The representative's offline tools (PROJECT_SPEC §7) install as `pheni`.
-Today it has the `ticket` command, which works directly on the chat
-service's `tickets.sqlite3` (ticket hash → status only); conversation
-content never reaches it and ticket hashes are never printed.
+Today it has the `decrypt`, `summarize`, `ticket`, `publish` and `feedback` commands.
+
+### `pheni decrypt` — the only place the private key lives
+
+Runs **only on the representative's own computer** (PROJECT_SPEC §1.4). The
+private key is passed with `--identity` (a required flag; it is never read
+from an environment variable) and never leaves the machine. Sync the `.age`
+files from your Google Drive with rclone yourself — this command does not
+call rclone.
+
+```sh
+# 1. Sync the encrypted summaries (your own rclone setup):
+#    rclone sync gdrive:pheni-outbox ~/pheni-work/inbox   (outside the repo)
+# 2. The identity file must be private (owner-only), or the command refuses:
+chmod 600 ~/.config/pheni/age-identity.key
+# 3. Decrypt into a fresh private temp directory (printed at the end):
+pheni decrypt --in ~/pheni-work/inbox --identity ~/.config/pheni/age-identity.key
+#    ... or choose the folder yourself (it must not exist or be empty):
+pheni decrypt --in ~/pheni-work/inbox --identity ~/.config/pheni/age-identity.key \
+  --out ~/pheni-work/decrypted   # must be outside any git working tree
+```
+
+Output: `submissions.jsonl` (one confirmed summary per line, sorted by date
+then ticket) plus `summary.txt` (counts per kind / category / lang /
+degraded) and `sources.json` (record id → the `.age` file names it came
+from, so `pheni feedback done` can name the Drive file to delete; local use
+only, never share it). All are written mode 0600 into a mode 0700 folder,
+and `--out` inside a git working tree is refused. A file that
+fails to decrypt or fails schema validation (versions 1 and 2) is reported
+by file name only, counted, and skipped. When done, **delete the output
+folder** — it holds plaintext summaries.
+
+Exit codes: 0 all files ok, 1 at least one file failed, 2 usage error (e.g.
+identity file is group-/world-readable, or `--out` is not empty).
+
+### `pheni summarize` — cluster summaries into themes with the local LLM
+
+Reads the `submissions.jsonl` that `pheni decrypt` produced and asks the
+**local** LLM (the same `PHENI_LLM_BASE_URL` / `PHENI_LLM_MODEL` /
+`PHENI_LLM_API_KEY` settings and egress allowlist as the chat service — never
+a hosted AI) to merge near-duplicate opinions into themes, per category.
+Batches of at most 20 summaries per call; returned ticket ids are validated
+against the input and counts are recomputed from them. If the LLM is
+unavailable or answers with invalid JSON, the report degrades gracefully: the
+category is listed without themes and marked
+`(LLM unavailable: themes not generated)`. Degraded (member-written, not
+LLM-anonymised) submissions are marked in the report so you review them
+first.
+
+```sh
+pheni summarize --in ~/pheni-work/decrypted      # -> <in>/summary_report.md
+pheni summarize --in ~/pheni-work/decrypted --kind feedback --lang zh --out ~/pheni-work/report.md
+```
+
+`--out` defaults to `<in>/summary_report.md` and is created mode 0600 with
+`O_EXCL` (an existing file is never overwritten). stdout carries only the
+output path and totals — never summary text. Exit codes: 0 ok (including the
+LLM-unavailable fallback), 2 usage/data error (missing input, `--out`
+exists, no valid submissions).
+
+### `pheni feedback` — member feedback → local agent brief
+
+Turns system feedback (kind=feedback) from a `pheni decrypt` folder into a
+local task brief for a coding agent (PROJECT_SPEC §8). Full walkthrough (in
+Chinese): [docs/feedback-flow.md](docs/feedback-flow.md).
+
+```sh
+pheni feedback list ~/pheni-work/decrypted                  # id, date, first line (opinions skipped)
+pheni feedback brief ~/pheni-work/decrypted <id> [--out FILE]
+pheni feedback done ~/pheni-work/decrypted <id> [--yes]     # delete after handling (§6)
+```
+
+The brief (mode 0600, `O_EXCL`, refused inside a git working tree) holds the
+feedback text, the rules the agent must follow and a PR template. **The
+feedback text must never go into the public repo** — issues, PR bodies and
+commits refer to it only as "member feedback". `done` removes the record from
+`submissions.jsonl` and the default brief, and prints the `.age` file name to
+delete from Google Drive (from `sources.json`). Exit codes: 0 ok, 1 `done` cancelled, 2 usage/data error.
+
+### `pheni ticket` — statuses against the ticket index
+
+Works directly on the chat service's `tickets.sqlite3` (ticket hash →
+status only); conversation content never reaches it and ticket hashes are
+never printed.
 
 ```sh
 # DB location: --data-dir, else $PHENI_DATA_DIR, else ./data (tickets.sqlite3).
@@ -147,8 +228,36 @@ pheni ticket stats                         # counts per status only
 ```
 
 Statuses: `received`, `discussing`, `submitted_to_company`, `answered`,
-`closed`. Exit codes: 0 ok, 2 usage/data error. `decrypt`, `summarize`,
-`draft` and `publish` follow the same subcommand structure later.
+`closed`. Exit codes: 0 ok, 2 usage/data error. `draft` follows the same
+subcommand structure later.
+
+### `pheni publish` — the monthly public progress report
+
+Generates the Markdown report the representative posts for **all** members
+(PROJECT_SPEC §7). Everything in it is public, so it never contains ticket
+ids, ticket hashes, summaries or dates finer than the month; counts of 1–2
+are shown as `3件未満 / 少于3件` (0 shows as 0) so a small number can never
+single out one member. The ticket index is opened read-only (`mode=ro`), so
+publishing can never modify the database. No LLM call is made.
+
+```sh
+pheni publish --month 2026-05                       # -> ./publish-2026-05.md
+pheni publish --month 2026-05 --topics ./topics.yaml --commit abc1234
+```
+
+The report is one Markdown file — a Japanese section built from
+`config/publish_template_ja.md`, then a Chinese section from
+`config/publish_template_zh.md` — with the month, per-status counts (labels
+from the web locales), the topics you hand-wrote in `--topics` (a small YAML:
+`{title_ja, title_zh, status, note_ja, note_zh}`; a malformed file is exit 2
+naming the offending field, never a crash), the deployed commit hash (only
+with `--commit`, omitted otherwise) and a fixed footer on how data is handled.
+The index stores `updated_at` as a date only, so when the creation month of a
+ticket is not knowable the report says so and shows current totals only.
+
+`--out` defaults to `publish-YYYY-MM.md` and is written mode 0600 with
+`O_EXCL` (never overwritten). Exit codes: 0 ok, 2 usage/data error (bad
+`--month`/`--commit`, missing or malformed `--topics`, `--out` exists).
 
 ## Test
 

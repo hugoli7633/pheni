@@ -38,3 +38,16 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
       - run: uv run pytest tests/privacy
+
+  privacy-scope:
+    # PROJECT_SPEC.md section 8: a PR that changes tests/privacy/ must change
+    # ONLY tests/privacy/ (separate PR, with reasons, reviewed by the representative).
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - env:
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 scripts/check_privacy_pr_scope.py --base "origin/$BASE_REF"

@@ -38,3 +38,13 @@ off_topic:
 control:
   # control.json in PHENI_DATA_DIR is re-read at most this often.
   reread_seconds: 5
+access_code:
+  # Wrong (or still-being-checked) access-code attempts per minute, all
+  # members together. Beyond this every attempt is refused until the minute
+  # clears. 0 disables the limit.
+  max_failures_per_minute: 30
+  # access_code.json in PHENI_DATA_DIR is checked for changes at most this often.
+  reread_seconds: 5
+  # Default grace period of `python -m app.guard.access_code set`: the
+  # previous code keeps working this many hours after a rotation.
+  grace_hours: 24

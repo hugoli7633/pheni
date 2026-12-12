@@ -1,0 +1,143 @@
+# Go-live checklist — Mac mini (PROJECT_SPEC §9)
+
+Walk this top to bottom after `deploy/macos/install.sh` and before telling any
+member the URL. Every item is either a command to run or a thing to verify.
+
+## 1. Power and sleep
+
+- [ ] **Disable sleep** (the mini must answer at 3 a.m.):
+
+  ```sh
+  sudo pmset -a sleep 0          # never system-sleep
+  sudo pmset -a disksleep 0      # disks always up
+  pmset -g                       # verify: sleep should read 0
+  ```
+
+- [ ] **Auto-restart after a power failure** (essential for an unattended box):
+
+  ```sh
+  sudo pmset -a autorestart 1    # boot again after power is restored
+  pmset -g | grep -i restart     # verify
+  ```
+
+  (On Apple Silicon this is the "Power failure → automatically restart"
+  behaviour; verify with `pmset -g` rather than assuming.)
+
+- [ ] **UPS**: put the mini (and the router/modem if possible) on a UPS and
+  configure it to shut down / stay up through brownouts. A mini on a UPS plus
+  `autorestart 1` survives a real outage without anyone touching it.
+
+- [ ] **Know what happens after an unplanned reboot — honest trade-off**:
+  per-user LaunchAgents (`gui/$UID`) only start **after that user logs in**.
+  With FileVault on an Apple Silicon Mac, a power failure boots the machine to
+  the unlock screen and it waits there for a password — so after an unplanned
+  reboot the services do **NOT** come back by themselves. Two options; the
+  representative decides which one this machine lives with:
+
+  - **(a) Keep FileVault, accept a manual unlock after power loss
+    (recommended).** `sudo pmset -a autorestart 1` still powers the machine
+    back on, but it parks at the unlock screen until someone types the
+    password. For *planned* restarts use `sudo fdesetup authrestart`, which
+    stores the unlock token for exactly one boot. The UPS above reduces how
+    often the unplanned case happens at all.
+  - **(b) Disable FileVault and enable automatic login.** The machine comes
+    all the way back with nobody present, but at-rest protection is weakened:
+    on disk there is only the outbox ciphertext and the hash-only ticket
+    index — but the age **public** key and the 0600 env file are on disk in
+    the clear too, and so is everything else (Python, venv, logs).
+
+  Whichever is chosen, write it down here and in `docs/for-members.md`: the
+  promise is "the service comes back after a power cut", and only (b) keeps
+  that promise literally.
+
+## 2. Disk and network security
+
+- [ ] **FileVault on** (full-disk encryption — the outbox ciphertext at rest is
+  not the only data on this disk): System Settings → Privacy & Security →
+  FileVault, or `sudo fdesetup status` to verify it is *On*.
+- [ ] **Firewall on**: System Settings → Network → Firewall, or
+  `sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate on`.
+  Nothing needs to be opened manually: the only inbound path is Tailscale.
+
+## 3. Keys (privacy constraint 4)
+
+- [ ] The server holds **only the age public key** (`PHENI_AGE_RECIPIENTS=age1...`
+  in `~/.config/pheni/pheni.env`, mode 0600). Verify no private key leaked in:
+
+  ```sh
+  grep -ri 'AGE-SECRET-KEY' ~/.config/pheni/ || echo "clean"
+  ```
+
+- [ ] The **private key lives offline** (password manager / paper / encrypted
+  USB), mode 0600 wherever it is stored, and is only ever passed to
+  `pheni decrypt --identity` on the representative's own machine.
+- [ ] The wrappers refuse to start if the env file is group/world readable or
+  contains an `AGE-SECRET-KEY` — trust that, don't work around it.
+- [ ] A members' **access code is set** (the app refuses to start without one):
+  `uv run python -m app.guard.access_code show` says `access code: set`. Only
+  its hash is on disk; set / rotate it as in `docs/handover.md` §4.8.
+
+## 4. Storage outbox (PROJECT_SPEC §6)
+
+- [ ] An **rclone remote** for the representative's Google Drive is configured
+  on *their* machine (`rclone config`), e.g. `gdrive:` — the server only
+  writes `{$PHENI_DATA_DIR}/outbox/*.age`; syncing is a manual/CLI step, never
+  a server cron (keeps the server's egress list empty).
+- [ ] Test the round trip once: submit something, confirm the `.age` file
+  appears in the outbox, `rclone copy` it, `pheni decrypt` it back.
+
+## 5. Services and funnel
+
+- [ ] `launchctl print gui/$(id -u)/com.pheni.app` and
+      `.../com.pheni.caddy` both show `state = running`.
+- [ ] **After any reboot** (see the FileVault trade-off in §1): log in, then
+      check status before trusting the funnel URL again:
+
+      ```sh
+      launchctl print gui/$(id -u)/com.pheni.app   | grep -E 'state|pid'
+      launchctl print gui/$(id -u)/com.pheni.caddy | grep -E 'state|pid'
+      curl -fsS http://127.0.0.1:8088/healthz     # {"status":"ok",...}
+      ```
+
+      If a job shows no pid, `launchctl kickstart -k gui/$(id -u)/<label>`
+      restarts just that job; if both are missing, re-run `install.sh`
+      (idempotent).
+- [ ] **Maintenance flag test**: `touch {$PHENI_DATA_DIR}/maintenance.flag` →
+      every URL serves the 503 maintenance page *even with the app stopped*
+      (`launchctl kill SIGSTOP` is overkill; just `launchctl bootout` the app
+      job and check). Remove the flag, service returns. No restart needed.
+- [ ] **LLM reachable**: `curl -fsS "$PHENI_LLM_BASE_URL/models"` (or the
+      server's equivalent) answers; then run one full conversation and watch
+      for the degraded static form (circuit breaker open).
+- [ ] **/status (health) check**: `curl -fsS http://127.0.0.1:8088/healthz`
+      through Caddy, and the same via the Funnel URL.
+- [ ] **Funnel on**: `tailscale funnel status` shows the public URL; see
+      [funnel.md](funnel.md) — exact syntax varies by version.
+
+## 6. Verifiability (privacy constraint 6)
+
+- [ ] **Commit hash on the page matches** what is deployed:
+
+  ```sh
+  # on the mini, inside the repo:
+  git rev-parse HEAD
+  # compare with the hash shown in the page footer; if PHENI_COMMIT_SHA was
+  # set in the env file it must equal this, and Caddy needs the same value for
+  # the maintenance page footer.
+  ```
+
+- [ ] **Privacy tests green on the deployed commit**:
+
+  ```sh
+  git checkout "$(git rev-parse HEAD)"   # or just verify you are on it
+  uv sync
+  PHENI_PRIVACY_STRICT=1 uv run pytest tests/privacy
+  ```
+
+  Any red here means the deployed commit is not release-qualified.
+
+## 7. Tell the members
+
+- [ ] Hand out the access code and the Funnel URL.
+- [ ] `docs/for-members.md` explains what is and is not kept; make sure the
+      funnel/Cloudflare caveat from [funnel.md](funnel.md) is reflected there.

@@ -3,6 +3,9 @@
 Routes (no conversation text ever goes into a URL, a cookie or a log):
 
     GET  /          current view of this browser's session, or the start page
+                    (the access-code page first, when the guard asks for it)
+    POST /access    the members' shared access code; on success creates the
+                    session (marked admitted in the in-memory store) + cookie
     POST /lang      language switch on the start page (日本語 / 中文); sets the
                     language cookie ("ja"/"zh" only) and redirects to /
     POST /start     pick 意見 / 進捗 / フィードバック; creates the session + cookie
@@ -89,6 +92,8 @@ WEB_DIR = Path(__file__).resolve().parent
 MAX_FORM_BYTES = 32 * 1024
 _ENTRIES = ("opinion", "status", "feedback")
 _CONFIRM_ACTIONS = ("confirm", "revise", "abandon")
+ACCESS_VIEW = "access_code"
+_START_VIEWS = frozenset({View.CHOOSE_ENTRY.value, ACCESS_VIEW})
 
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
@@ -184,7 +189,9 @@ def create_app(
         sid = request.cookies.get(SESSION_COOKIE)
         if sid:
             with contextlib.suppress(SessionNotFound):
-                return engine.view(sid).lang
+                reply = engine.view(sid)
+                if reply.state != State.START:
+                    return reply.lang
         return request_lang(request)
 
     def errors(lang: str) -> dict[str, str]:
@@ -211,6 +218,9 @@ def create_app(
 
     if harness is not None:
         harness.bind_sessions(is_live, flow_of)
+    bind_admission = getattr(guard, "bind_admission", None)
+    if callable(bind_admission):
+        bind_admission(store.is_admitted)
 
     async def _sweeper() -> None:
         while True:
@@ -304,7 +314,11 @@ def create_app(
             "service_status": service_status,
             "all_t": [locales[x] for x in languages],
             "csrf_field": CSRF_FIELD,
-            "csrf": csrf.session_token(sid) if sid else csrf.start_token(),
+            # The start page (also with an admitted session behind it) posts
+            # /start and /lang, which take the start token.
+            "csrf": csrf.session_token(sid)
+            if sid and view not in _START_VIEWS
+            else csrf.start_token(),
         }
         partial = request.headers.get("hx-request") == "true"
         response = templates.TemplateResponse(
@@ -342,6 +356,10 @@ def create_app(
         ):
             view = "processing"
         error = errors(reply.lang).get(reply.error.value) if reply.error else None
+        if reply.state == State.START:
+            # Admitted, entry not chosen yet: the page follows the language
+            # switch; /start gives the session the language shown.
+            return render(request, view, lang=request_lang(request), sid=sid, reply=reply)
         if reply.ended:
             return render(
                 request,
@@ -388,6 +406,20 @@ def create_app(
         draft = None
         if decision.keep_draft:
             draft = field_str(form, "text") or field_str(form, "note") or None
+        if decision.view == ACCESS_VIEW:
+            # Never the submitted code: no draft, nothing from the form.
+            stale = bool(sid) and not is_live(sid or "")
+            if stale or request.method == "GET":
+                message = None  # first visit / expired session: no error, just the page
+            return render(
+                request,
+                ACCESS_VIEW,
+                lang=lang,
+                error=message,
+                notice=locales[engine.pick_lang(lang)]["expired"]["notice"] if stale else None,
+                status=decision.status_code,
+                cookie=(lambda r: clear_session_cookie(r, secure=secure)) if stale else None,
+            )
         if decision.view is not None:
             return render(
                 request, decision.view, lang=lang, draft=draft, status=decision.status_code
@@ -558,11 +590,52 @@ def create_app(
                 request, lang=lang, error=errors(lang)["WEB_BAD_REQUEST"], status=400
             )
         old = request.cookies.get(SESSION_COOKIE)
+        admitted = bool(old) and store.is_admitted(old or "")
         if old:
             end_session(old)  # one live session per browser
         sid, _ = engine.start(lang)
+        if admitted:
+            store.admit(sid)  # a fresh session id; the admission carries over
         reply = await engine.handle(sid, ChooseEntry(entry))  # type: ignore[arg-type]
         response = render_reply(request, sid, reply)
+        set_session_cookie(response, sid, secure=secure)
+        return response
+
+    @app.post("/access")
+    async def access(request: Request) -> Response:
+        """The shared access code. The guard checks it (POST field ``code``);
+        this route never reads, logs or echoes it."""
+        try:
+            form = await read_form(request)
+        except _BadForm as e:
+            log_event(logger, "web.bad_form", error_code=e.code)
+            return render(
+                request,
+                ACCESS_VIEW,
+                lang=request_lang(request),
+                error=errors(request_lang(request))[e.code],
+                status=e.status,
+            )
+        lang = field_str(form, "lang")
+        if lang not in languages:
+            lang = request_lang(request)
+        # Origin and CSRF before the guard: a forged post must not use up
+        # the access-code attempt window.
+        if not same_origin(request) or not csrf.check_start(field_str(form, CSRF_FIELD)):
+            log_event(logger, "web.csrf_rejected", error_code="WEB_CSRF")
+            return render(
+                request, ACCESS_VIEW, lang=lang, error=errors(lang)["WEB_CSRF"], status=403
+            )
+        decision = await guard.check(request, "access")
+        release(decision)
+        if not decision.allowed:
+            return guard_rejected(request, decision, FormData())
+        old = request.cookies.get(SESSION_COOKIE)
+        if old:
+            end_session(old)
+        sid, reply = engine.start(lang)
+        store.admit(sid)
+        response = render(request, reply.view.value, lang=lang, sid=sid, reply=reply)
         set_session_cookie(response, sid, secure=secure)
         return response
 

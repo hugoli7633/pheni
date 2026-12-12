@@ -21,6 +21,13 @@ lang_switch:
   label: 言語 / 语言
   hint: 選んだ言語で会話し、要約もその言語で作成します。
 
+access:
+  heading: アクセスコードを入力してください
+  intro: このサービスは社員専用です。代表から案内された共通のアクセスコードを入力してください。コードはあなた個人とは結びつかず、記録もされません。
+  label: アクセスコード
+  hint: 例：abcd-efgh-jkmn（大文字・小文字、ハイフン、スペースは区別しません）
+  submit: 次へ
+
 start:
   heading: ご用件を選んでください
   opinion: 意見を伝える
@@ -129,6 +136,10 @@ errors:
   GUARD_MAINTENANCE: ただいまメンテナンス中です。
   GUARD_READ_ONLY: ただいま受付番号の進捗確認のみご利用いただけます。意見の受付は一時停止中です。
   GUARD_PAUSED: ただいま新しい受付を一時停止しています。しばらくしてからお越しください。
+  GUARD_ACCESS_DENIED: アクセスコードが正しくありません。案内されたコードをもう一度確認してください。
+  GUARD_ACCESS_THROTTLED: 現在アクセスが集中しています。1 分ほど待ってから、もう一度お試しください。
+  GUARD_ACCESS_UNAVAILABLE: 現在アクセスコードを確認できません。少し時間をおいてからお試しください。
+  GUARD_ACCESS_REQUIRED: 先にアクセスコードを入力してください。
 
 busy:
   heading: 現在混み合っています
