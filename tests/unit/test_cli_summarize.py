@@ -98,6 +98,15 @@ def echo_themes(title: str = "theme"):
     return handler
 
 
+def fixed_themes(themes: list[dict]):
+    """Fake LLM that always returns exactly the given themes."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return ok(json.dumps({"themes": themes}, ensure_ascii=False))
+
+    return handler
+
+
 def setup_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -189,6 +198,93 @@ def test_unknown_ticket_ids_dropped_and_counts_recomputed(tmp_path, monkeypatch)
     assert "**real**（1 件）" in report  # count recomputed from ticket_ids
     assert "NOPE" not in report
     assert "ghost" not in report  # theme with no known tickets dropped
+
+
+def test_unassigned_tickets_listed_under_heading(tmp_path, monkeypatch):
+    records = [rec(f"T{i}", summary=f"opinion-{i}", date=f"2026-12-0{i}") for i in range(1, 6)]
+    # The model only themes T1..T3: T4 and T5 must still appear in the report.
+    server = FakeServer(
+        fixed_themes(
+            [
+                {
+                    "title": "only-three",
+                    "description": "d",
+                    "count": 3,
+                    "ticket_ids": ["T1", "T2", "T3"],
+                }
+            ]
+        )
+    )
+    rc, _in, out = setup_run(tmp_path, monkeypatch, server, records)
+    assert rc == 0
+    report = out.read_text(encoding="utf-8")
+    assert "**only-three**（3 件）" in report
+    assert "### 未分類" in report
+    assert "- [T4] opinion-4" in report
+    assert "- [T5] opinion-5" in report
+
+
+def test_ticket_in_two_themes_kept_in_highest_count_theme(tmp_path, monkeypatch):
+    records = [rec("T1", summary="a"), rec("T2", summary="b"), rec("T3", summary="c")]
+    server = FakeServer(
+        fixed_themes(
+            [
+                # The lower-count theme is listed first: the highest-count
+                # theme must still win T1, and "low" loses its only ticket.
+                {"title": "low", "description": "d", "count": 1, "ticket_ids": ["T1"]},
+                {"title": "high", "description": "d", "count": 2, "ticket_ids": ["T1", "T2"]},
+            ]
+        )
+    )
+    rc, _in, out = setup_run(tmp_path, monkeypatch, server, records)
+    assert rc == 0
+    report = out.read_text(encoding="utf-8")
+    assert "**high**（2 件）" in report
+    assert "**low**" not in report  # lost T1 -> empty -> dropped
+    assert report.count("対象票: T1, T2") == 1
+    # T3 was never themed by the model: it is unassigned, not lost.
+    assert "### 未分類" in report
+    assert "- [T3] c" in report
+
+
+def test_theme_counts_plus_unassigned_equals_category_total(tmp_path, monkeypatch):
+    records = [
+        rec("T1", category="hours"),
+        rec("T2", category="hours"),
+        rec("T3", category="hours"),
+        rec("T4", category="pay"),
+        rec("T5", category="pay"),
+        rec("T6", category="pay"),
+    ]
+    server = FakeServer(
+        fixed_themes(
+            [
+                {"title": "A", "description": "d", "count": 2, "ticket_ids": ["T1", "T2"]},
+                {"title": "B", "description": "d", "count": 2, "ticket_ids": ["T2", "T3"]},
+                {"title": "C", "description": "d", "count": 1, "ticket_ids": ["T4"]},
+            ]
+        )
+    )
+    in_dir = tmp_path / "in"
+    in_dir.mkdir()
+    lines = [json.dumps(r, ensure_ascii=False) for r in records]
+    (in_dir / "submissions.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    out = tmp_path / "report.md"
+    _path, stats = summarize_mod.run_summarize(
+        in_dir, "opinion", "ja", out, client=fake_client(server)
+    )
+    assert stats["total"] == 6
+    for cat in stats["categories"]:
+        themed = sum(th["count"] for th in cat["themes"])
+        assert themed + cat["unassigned"] == cat["total"]
+    # T2 is kept once: theme A (first at equal count) keeps it, B shrinks to T3.
+    hours = next(c for c in stats["categories"] if c["id"] == "hours")
+    assert {th["title"]: th["count"] for th in hours["themes"]} == {"A": 2, "B": 1}
+    assert hours["unassigned"] == 0
+    # Theme C covers only T4; T5 and T6 are unassigned, not lost.
+    pay = next(c for c in stats["categories"] if c["id"] == "pay")
+    assert pay["themes"][0]["count"] == 1
+    assert pay["unassigned"] == 2
 
 
 def test_llm_failure_falls_back_to_listing(tmp_path, monkeypatch):

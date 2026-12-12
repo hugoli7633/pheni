@@ -74,6 +74,7 @@ TEXT: dict[str, dict[str, str]] = {
         "category": "{label}（{id}）— {n} 件",
         "themes": "テーマ（件数の多い順）",
         "no_themes": "（テーマが見つかりませんでした）",
+        "unassigned": "未分類",
         "tickets": "対象票",
         "theme_degraded": "⚠ degraded（member 直筆）の摘要を含みます — 先に確認してください",
         "fallback_list": "摘要一覧（LLM なし）",
@@ -93,6 +94,7 @@ TEXT: dict[str, dict[str, str]] = {
         "category": "{label}（{id}）— {n} 条",
         "themes": "主题（按件数降序）",
         "no_themes": "（未找到主题）",
+        "unassigned": "未归类",
         "tickets": "目标票",
         "theme_degraded": "⚠ 包含 degraded（成员直笔）摘要 — 请先确认",
         "fallback_list": "摘要列表（无 LLM）",
@@ -121,6 +123,7 @@ class CategoryGroup:
     label: str
     records: list[dict[str, Any]]
     themes: list[Theme] | None  # None = LLM unavailable for this category
+    unassigned: list[dict[str, Any]]  # input tickets in no theme (None themes: unused)
     degraded_tickets: list[str]
 
 
@@ -206,7 +209,8 @@ async def _themes_for_category(
 
     Ticket ids are validated against the input (unknown ones dropped) and the
     count is recomputed from the ticket ids, never trusted from the model.
-    Themes with the same title from different batches are merged."""
+    Themes with the same title from different batches are merged, and a ticket
+    appearing in several themes is kept only in the highest-count one."""
     known = {r["ticket"] for r in records}
     merged: dict[str, Theme] = {}
     order: list[str] = []
@@ -249,7 +253,26 @@ async def _themes_for_category(
                     count=len(ids),
                     ticket_ids=ids,
                 )
-    return [merged[key] for key in order]
+    themes = [merged[key] for key in order]
+    # A ticket belongs to at most one theme: keep it in the first theme when
+    # sorted by count descending (the highest-count theme wins), so the
+    # per-category theme counts never add up to more than the category total.
+    themes.sort(key=lambda th: -th.count)
+    seen: set[str] = set()
+    deduped: list[Theme] = []
+    for theme in themes:
+        ids = [i for i in theme.ticket_ids if i not in seen]
+        seen.update(ids)
+        if ids:
+            deduped.append(
+                Theme(
+                    title=theme.title,
+                    description=theme.description,
+                    count=len(ids),
+                    ticket_ids=ids,
+                )
+            )
+    return deduped
 
 
 def _render(report_lang: str, kind: str, groups: list[CategoryGroup], stats: dict[str, Any]) -> str:
@@ -291,6 +314,13 @@ def _render(report_lang: str, kind: str, groups: list[CategoryGroup], stats: dic
                 lines.append(f"- [{record['ticket']}]{tag} {record['summary']}")
         elif not group.themes:
             lines.append(t["no_themes"])
+            if group.unassigned:
+                lines.append("")
+                lines.append(f"### {t['unassigned']}")
+                lines.append("")
+                for record in group.unassigned:
+                    tag = f"（{t['degraded_tag']}）" if record["degraded"] else ""
+                    lines.append(f"- [{record['ticket']}]{tag} {record['summary']}")
         else:
             lines.append(f"### {t['themes']}")
             lines.append("")
@@ -301,6 +331,13 @@ def _render(report_lang: str, kind: str, groups: list[CategoryGroup], stats: dic
                 touched = [i for i in theme.ticket_ids if i in set(degraded_here)]
                 if touched:
                     lines.append(f"  {t['theme_degraded']}: {', '.join(touched)}")
+            if group.unassigned:
+                lines.append("")
+                lines.append(f"### {t['unassigned']}")
+                lines.append("")
+                for record in group.unassigned:
+                    tag = f"（{t['degraded_tag']}）" if record["degraded"] else ""
+                    lines.append(f"- [{record['ticket']}]{tag} {record['summary']}")
         lines.append("")
     return "\n".join(lines).rstrip("\n") + "\n"
 
@@ -346,6 +383,15 @@ async def _run_async(
     for category_id in sorted(groups, key=lambda cid: (-len(groups[cid]), cid)):
         category_records = groups[category_id]
         themes = await _themes_for_category(client, system_prompt, category_id, category_records)
+        assigned: set[str] = set()
+        if themes:
+            for theme in themes:
+                assigned.update(theme.ticket_ids)
+        unassigned = (
+            [r for r in category_records if r["ticket"] not in assigned]
+            if themes is not None
+            else []
+        )
         rendered.append(
             CategoryGroup(
                 category_id=category_id,
@@ -354,13 +400,23 @@ async def _run_async(
                 ),
                 records=category_records,
                 themes=themes,
+                unassigned=unassigned,
                 degraded_tickets=[r["ticket"] for r in category_records if r["degraded"]],
             )
         )
     report = _render(lang, kind, rendered, stats)
     _write_report(out_path, report)
     per_category = {g.category_id: len(g.records) for g in rendered}
-    return out_path, {**stats, "per_category": per_category}
+    category_details = [
+        {
+            "id": g.category_id,
+            "total": len(g.records),
+            "themes": [{"title": th.title, "count": th.count} for th in (g.themes or [])],
+            "unassigned": len(g.unassigned),
+        }
+        for g in rendered
+    ]
+    return out_path, {**stats, "per_category": per_category, "categories": category_details}
 
 
 def run_summarize(
