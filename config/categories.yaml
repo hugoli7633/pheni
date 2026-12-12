@@ -2,34 +2,56 @@
 # Loaded by app/task/categories.py. `id` is what the LLM must output and what
 # is saved with a submission; `label` is the default label, `labels` holds
 # per-language labels for the session's conversation language (ja / zh).
+# `description` explains what belongs to the category, with concrete examples,
+# for the CATEGORIZE prompt and for maintainers. `id` and the labels are the
+# only fields the code reads today; keep description examples in sync with the
+# example lists in prompts/categorize.md and prompts/zh/categorize.md.
 categories:
   - id: hours
     label: 劳动时间
+    description:
+      ja: 労働時間そのものに関する意見。例：残業が多く帰宅が遅い、繁忙期に毎週のように残業する、シフトが不規則で生活リズムが崩れる。
+      zh: 关于劳动时间本身的意见。例：加班多、下班晚；月底或繁忙期每周都加班；排班不规律、生活节奏乱。
     labels:
       ja: 労働時間
       zh: 劳动时间
   - id: pay
     label: 待遇福利
+    description:
+      ja: 給与や福利厚生に関する意見。例：給与が業務量に見合わない、残業代が支払われない、福利厚生が不十分。
+      zh: 关于薪酬和福利的意见。例：工资和工作量不相称；加班费不发；福利待遇不足。
     labels:
       ja: 待遇・福利厚生
       zh: 待遇福利
   - id: environment
     label: 工作环境
+    description:
+      ja: 職場の物理的・身体的な負荷や環境に関する意見。例：倉庫の重い荷物運びなど身体的負荷が大きい、腰痛などの持病があっても重い作業が割り当てられる、職場が騒がしい・設備が古い。
+      zh: 关于职场物理或身体负担和环境的意见。例：仓库搬重物等体力负担大；有腰痛等旧病却被安排搬重物；职场吵、设备旧。
     labels:
       ja: 職場環境
       zh: 工作环境
   - id: rules
     label: 制度规则
+    description:
+      ja: 仕組み・決まりごとやその運用に関する意見。例：介護休暇や有給が取りにくい、業務の担当分担やローテーションの決まりがない、決まりごとの解釈が人によって違う。
+      zh: 关于制度、规则及其执行的意见。例：护理假、年假难请；搬运等任务没有分担或轮班的规定；规则的解释因人而异。
     labels:
       ja: 制度・規則
       zh: 制度规则
   - id: people
     label: 人际
+    description:
+      ja: 人与人之间的沟通や関係に関する意見。例：上司との意思の疎通が图れない、同僚との摩擦、指導や声かけが不足。
+      zh: 关于人与人之间沟通和关系的意见。例：与上司沟通不畅、意思难以传达；同事之间有摩擦；缺少指导或招呼。
     labels:
       ja: 人間関係
       zh: 人际关系
   - id: other
     label: 其他
+    description:
+      ja: 上記のどれにも当てはまらない意見のみ。迷う場合は他のいずれかのカテゴリを優先する。
+      zh: 仅当上述类别都不符合时才选。拿不准时优先选其他类别。
     labels:
       ja: その他
       zh: 其他
