@@ -11,11 +11,14 @@ input:
   max_message_lines: 60
 session_budget:
   max_turns: 20
-  # Spec initial value was 8k. Raised to 16k because system prompts are
-  # counted too (the budget protects compute, not just member text): a full
-  # opinion flow with 3 clarify turns and 3 revisions must fit
-  # (tests/unit/test_guard_budget_fit.py).
-  max_tokens: 16000
+  # Spec initial value was 8k; raised to 24k. The budget is compute
+  # protection for a local model, and system prompts are counted: over a
+  # maximal flow (3 clarify turns, categorize, anonymize, 3 revisions) they
+  # alone are about 11k estimated tokens. A full flow with ~300-character
+  # member turns must fit (tests/unit/test_guard_budget_fit.py). The count
+  # uses the server-reported usage when the LLM returns it, else a
+  # conservative character-based estimate.
+  max_tokens: 24000
   max_minutes: 30
 concurrency:
   llm_parallel: 2

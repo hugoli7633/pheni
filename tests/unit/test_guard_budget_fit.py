@@ -3,7 +3,8 @@
 Runs the real task engine with the real prompt files (ja and zh) through
 :class:`GuardedLLM`, counting every call with the guard's own estimate
 (system prompt included): 3 clarify turns, categorize, anonymize and 3
-revisions, at typical member text sizes.
+revisions, at typical (~150 characters) and long (~300 characters)
+member turns.
 """
 
 from __future__ import annotations
@@ -36,10 +37,11 @@ from app.task import (
 # and 3 answers), ~40 per revision note and follow-up question, a ~250
 # character summary. System prompts (~1-1.7k characters each) dominate: the
 # same flow costs about 11k estimated tokens with near-empty member turns.
-TURN = {
-    "ja": "上司から毎週金曜日の夕方に急な残業を頼まれ、断りにくい雰囲気があります。" * 4,
-    "zh": "领导每周五傍晚都会临时要求加班，大家都不好意思拒绝，已经持续了好几个月。" * 4,
+SENTENCE = {
+    "ja": "上司から毎週金曜日の夕方に急な残業を頼まれ、断りにくい雰囲気があります。",
+    "zh": "领导每周五傍晚都会临时要求加班，大家都不好意思拒绝，已经持续了好几个月。",
 }
+# Sentence repeats per member turn: 4 -> ~144 characters, 8 -> ~288.
 NOTE = {
     "ja": "日付や部署がわからないように、もう少しぼかして短くしてください。",
     "zh": "请把日期和部门写得更模糊一些，再稍微写短一点，谢谢你的帮忙。",
@@ -76,8 +78,10 @@ class CountingLLM:
         return LLMResult(schema.model_validate(data), None, 1, 1.0)
 
 
+@pytest.mark.parametrize("repeats", [4, 8], ids=["typical_150", "long_300"])
 @pytest.mark.parametrize("lang", ["ja", "zh"])
-def test_full_opinion_flow_fits_default_token_budget(lang):
+def test_full_opinion_flow_fits_default_token_budget(lang, repeats):
+    turn = SENTENCE[lang] * repeats
     limits = load_limits(DEFAULT_LIMITS_PATH, env={})
     inner = CountingLLM(lang)
     llm = GuardedLLM(inner, CircuitBreaker(BreakerLimits()))
@@ -94,10 +98,10 @@ def test_full_opinion_flow_fits_default_token_budget(lang):
         try:
             sid, _ = engine.start(lang)
             await engine.handle(sid, ChooseEntry("opinion"))
-            reply = await engine.handle(sid, MemberMessage(TURN[lang]))
+            reply = await engine.handle(sid, MemberMessage(turn))
             for _ in range(3):  # answers to the 3 follow-up questions
                 assert reply.state == State.CLARIFY
-                reply = await engine.handle(sid, MemberMessage(TURN[lang]))
+                reply = await engine.handle(sid, MemberMessage(turn))
             assert reply.state == State.CONFIRM
             for _ in range(3):
                 reply = await engine.handle(sid, ConfirmDecision("revise", NOTE[lang]))
@@ -123,4 +127,4 @@ def test_full_opinion_flow_fits_default_token_budget(lang):
     assert budget.tokens < limits.session_budget.max_tokens, (
         f"{lang}: full flow used {budget.tokens} estimated tokens"
     )
-    assert limits.session_budget.max_tokens == 16000
+    assert limits.session_budget.max_tokens == 24000
