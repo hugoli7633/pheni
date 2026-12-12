@@ -12,7 +12,7 @@ import sys
 import uvicorn
 
 from app.config import load_settings
-from app.guard import LimitsConfigError, build_guard
+from app.guard import AccessCodeConfigError, LimitsConfigError, build_guard
 from app.logs import configure_logging
 from app.storage.submit_hook import StorageConfigError
 from app.web.main import create_app
@@ -26,9 +26,11 @@ def main() -> None:
         # encrypt what members submit.
         settings = load_settings()
         # The Guard harness (PROJECT_SPEC.md section 3): limits from
-        # config/limits.yaml + PHENI_LIMIT_*, switches from control.json.
+        # config/limits.yaml + PHENI_LIMIT_*, switches from control.json, the
+        # members' access code from access_code.json (fails fast without one
+        # unless PHENI_DEV_FAKE_STORAGE=1).
         app = create_app(settings, guard=build_guard(settings))
-    except (StorageConfigError, LimitsConfigError) as e:
+    except (StorageConfigError, LimitsConfigError, AccessCodeConfigError) as e:
         sys.exit(f"pheni: {e}")
     uvicorn.run(
         app,

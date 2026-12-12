@@ -44,8 +44,12 @@ class Session:
     last_active: float
     messages: list[Message] = field(default_factory=list, repr=False)
     attachment: Attachment | None = field(default=None, repr=False)
+    # Passed the members' access code (app.guard.access_code). Memory only;
+    # says nothing about who the member is.
+    admitted: bool = False
 
     def wipe(self) -> None:
+        self.admitted = False
         self.messages.clear()
         if self.attachment is not None:
             self.attachment.wipe()
@@ -118,6 +122,19 @@ class InMemorySessionStore:
     def attachment(self, sid: str) -> Attachment | None:
         with self._lock:
             return self._live(sid).attachment
+
+    def admit(self, sid: str) -> None:
+        """Mark the session as having passed the access code."""
+        with self._lock:
+            self._live(sid).admitted = True
+
+    def is_admitted(self, sid: str) -> bool:
+        """False for an unknown, ended or expired session."""
+        with self._lock:
+            try:
+                return self._live(sid).admitted
+            except SessionNotFound:
+                return False
 
     def messages(self, sid: str) -> tuple[Message, ...]:
         with self._lock:

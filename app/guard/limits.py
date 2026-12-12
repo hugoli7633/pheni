@@ -71,6 +71,17 @@ class ControlLimits:
 
 
 @dataclass(frozen=True)
+class AccessCodeLimits:
+    # Failed (or in-flight) code attempts per minute, all members together;
+    # beyond it every attempt is refused for a moment. 0 = no limit.
+    max_failures_per_minute: int = 30
+    # access_code.json is checked for changes at most this often.
+    reread_seconds: float = 5.0
+    # `set`: how long the previous code keeps working after a rotation.
+    grace_hours: float = 24.0
+
+
+@dataclass(frozen=True)
 class GuardLimits:
     rate: RateLimits = field(default_factory=RateLimits)
     input: InputLimits = field(default_factory=InputLimits)
@@ -79,6 +90,7 @@ class GuardLimits:
     circuit_breaker: BreakerLimits = field(default_factory=BreakerLimits)
     off_topic: OffTopicLimits = field(default_factory=OffTopicLimits)
     control: ControlLimits = field(default_factory=ControlLimits)
+    access_code: AccessCodeLimits = field(default_factory=AccessCodeLimits)
 
 
 def _coerce(section: str, key: str, value: Any, typ: type) -> int | float:

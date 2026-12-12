@@ -262,6 +262,24 @@ launchctl kickstart -k gui/$(id -u)/com.pheni.caddy
 `$PHENI_DATA_DIR/logs/` 下有 `app.log`、`app-error.log`、`caddy.log`。日志只含
 事件类型、耗时、错误码，不含对话内容和客户端 IP（隐私约束 3）。需要手工偶尔轮转。
 
+### 4.8 访问码
+
+社员第一次打开页面要先输入全员共享的访问码。服务器只存它的 scrypt 哈希
+（`PHENI_DATA_DIR/access_code.json`，0600），不存原文；没有这个文件，生产模式
+拒绝启动（开发模式 `PHENI_DEV_FAKE_STORAGE=1` 下则关闭这一层并记一条警告）。
+更换完全手动，没有自动周期：
+
+```sh
+uv run python -m app.guard.access_code generate   # 随机生成一个好念的码，只在你自己的终端打印一次
+uv run python -m app.guard.access_code set        # 隐藏输入新码（两次）；也可从 stdin 读，绝不从命令行参数读
+uv run python -m app.guard.access_code set --grace-hours 0   # 旧码立即失效（默认旧码再有效 24 小时）
+uv run python -m app.guard.access_code show       # 只显示：是否已设置、设置时间、旧码宽限期状态
+```
+
+应用在 5 秒内自动读到新文件，无需重启。输入时不区分大小写、全角半角，空格和
+连字符可有可无。错误尝试全站合计每分钟超过 30 次（`config/limits.yaml` 的
+`access_code`）时会暂时拒绝所有尝试。码怎么发给社员还没定（见附录）。
+
 ---
 
 ## 5. 改代码的规矩
@@ -320,7 +338,7 @@ Funnel 公网 URL 会返回 Tailscale 错误（或无响应），直到有人解
 - 检查 Caddy 配置：`caddy validate --config deploy/caddy/Caddyfile --adapter caddyfile`。
 - 若迁到 Cloudflare 之类会解密流量的代理：「第三方看不到内容」的承诺会被削弱，
   必须如实写进 `docs/for-members.md`（见 `deploy/macos/funnel.md` 末尾）。
-- 访问码：全员共享、定期更换；更换周期和发放方式待定（PROJECT_SPEC §12）。
+- 访问码：全员共享、手动更换（§4.8）；更换周期和发放方式待定（PROJECT_SPEC §12）。
 
 ---
 
