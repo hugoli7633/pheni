@@ -133,7 +133,7 @@ key; it refuses to start without a valid `PHENI_AGE_RECIPIENTS`.
 ## Representative CLI
 
 The representative's offline tools (PROJECT_SPEC §7) install as `pheni`.
-Today it has the `decrypt` and `ticket` commands.
+Today it has the `decrypt`, `summarize` and `ticket` commands.
 
 ### `pheni decrypt` — the only place the private key lives
 
@@ -164,6 +164,31 @@ folder** — it holds plaintext summaries.
 Exit codes: 0 all files ok, 1 at least one file failed, 2 usage error (e.g.
 identity file is group-/world-readable, or `--out` is not empty).
 
+### `pheni summarize` — cluster summaries into themes with the local LLM
+
+Reads the `submissions.jsonl` that `pheni decrypt` produced and asks the
+**local** LLM (the same `PHENI_LLM_BASE_URL` / `PHENI_LLM_MODEL` /
+`PHENI_LLM_API_KEY` settings and egress allowlist as the chat service — never
+a hosted AI) to merge near-duplicate opinions into themes, per category.
+Batches of at most 20 summaries per call; returned ticket ids are validated
+against the input and counts are recomputed from them. If the LLM is
+unavailable or answers with invalid JSON, the report degrades gracefully: the
+category is listed without themes and marked
+`(LLM unavailable: themes not generated)`. Degraded (member-written, not
+LLM-anonymised) submissions are marked in the report so you review them
+first.
+
+```sh
+pheni summarize --in ./decrypted                 # -> ./decrypted/summary_report.md
+pheni summarize --in ./decrypted --kind feedback --lang zh --out ./report.md
+```
+
+`--out` defaults to `<in>/summary_report.md` and is created mode 0600 with
+`O_EXCL` (an existing file is never overwritten). stdout carries only the
+output path and totals — never summary text. Exit codes: 0 ok (including the
+LLM-unavailable fallback), 2 usage/data error (missing input, `--out`
+exists, no valid submissions).
+
 ### `pheni ticket` — statuses against the ticket index
 
 Works directly on the chat service's `tickets.sqlite3` (ticket hash →
@@ -180,8 +205,8 @@ pheni ticket stats                         # counts per status only
 ```
 
 Statuses: `received`, `discussing`, `submitted_to_company`, `answered`,
-`closed`. Exit codes: 0 ok, 2 usage/data error. `summarize`, `draft` and
-`publish` follow the same subcommand structure later.
+`closed`. Exit codes: 0 ok, 2 usage/data error. `draft` and `publish` follow
+the same subcommand structure later.
 
 ## Test
 
