@@ -1,0 +1,18 @@
+<h1>{{ t.static_form.heading }}</h1>
+<p class="notice">{{ t.static_form.degraded_notice }}</p>
+<form method="post" action="/form" hx-post="/form" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+  <label for="summary">{{ t.static_form.summary_label }}</label>
+  <textarea id="summary" name="summary" rows="8" maxlength="{{ limits.max_summary_chars }}" required autocomplete="off" aria-describedby="summary-hint" data-autofocus>{{ reply.summary or '' }}</textarea>
+  <p id="summary-hint" class="hint">{{ t.static_form.summary_hint | replace('{max}', limits.max_summary_chars|string) }}</p>
+  {% if flow == "opinion" %}
+  <fieldset>
+    <legend>{{ t.static_form.category_legend }}</legend>
+    {% for c in categories %}
+    <label class="radio"><input type="radio" name="category" value="{{ c.id }}" required{% if reply.category == c.id %} checked{% endif %}> {{ c.label }}</label>
+    {% endfor %}
+  </fieldset>
+  {% endif %}
+  <button type="submit" class="primary">{{ t.static_form.next }}</button>
+</form>
+{% include "_abandon.html" %}

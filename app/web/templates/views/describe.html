@@ -1,0 +1,16 @@
+{% if flow == "feedback" %}
+<h1>{{ t.describe.heading_feedback }}</h1>
+<p>{{ t.describe.intro_feedback }}</p>
+{% else %}
+<h1>{{ t.describe.heading_opinion }}</h1>
+<p>{{ t.describe.intro_opinion }}</p>
+{% endif %}
+<p class="hint">{{ t.describe.caution }}</p>
+<form method="post" action="/message" hx-post="/message" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button, find textarea">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+  <label for="text">{{ t.describe.label }}</label>
+  <textarea id="text" name="text" rows="8" maxlength="{{ limits.max_input_chars }}" required autocomplete="off" data-autofocus></textarea>
+  <button type="submit" class="primary">{{ t.describe.send }}</button>
+  {% include "_busy.html" %}
+</form>
+{% include "_abandon.html" %}

@@ -1,0 +1,9 @@
+<h1 data-autofocus tabindex="-1">{{ t.ticket.heading_feedback if flow == "feedback" else t.ticket.heading_opinion }}</h1>
+<section class="ticket-card" aria-labelledby="ticket-label">
+  <p id="ticket-label" class="ticket-label">{{ t.ticket.label }}</p>
+  <p class="ticket-id" id="ticket-id">{{ reply.ticket_id }}</p>
+  <button type="button" class="copy" data-copy-target="ticket-id" data-copied-text="{{ t.ticket.copied }}" hidden>{{ t.ticket.copy_button }}</button>
+  <p class="save-notice" role="alert"><strong>{{ t.ticket.save_notice }}</strong></p>
+</section>
+{% if flow != "feedback" %}<p>{{ t.ticket.how_to_use }}</p>{% endif %}
+<p><a class="button" href="/">{{ t.ticket.home }}</a></p>

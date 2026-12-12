@@ -7,17 +7,26 @@ privacy filter (constraint 3).
 from __future__ import annotations
 
 import os
+import sys
 
 import uvicorn
 
 from app.logs import configure_logging
+from app.storage.submit_hook import StorageConfigError
 from app.web.main import create_app
 
 
 def main() -> None:
     configure_logging()
+    try:
+        # Fails fast without a valid PHENI_AGE_RECIPIENTS (unless
+        # PHENI_DEV_FAKE_STORAGE=1): never start in a state that cannot
+        # encrypt what members submit.
+        app = create_app()
+    except StorageConfigError as e:
+        sys.exit(f"pheni: {e}")
     uvicorn.run(
-        create_app(),
+        app,
         host=os.environ.get("PHENI_HOST", "127.0.0.1"),
         port=int(os.environ.get("PHENI_PORT", "8000")),
         access_log=False,

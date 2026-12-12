@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="{{ t.html_lang }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false, "allowScriptTags": false, "selfRequestsOnly": true, "historyCacheSize": 0, "refreshOnHistoryMiss": true, "responseHandling": [{"code": "204", "swap": false}, {"code": "[2345]..", "swap": true}]}'>
+<title>{{ t.app_name }}</title>
+<link rel="stylesheet" href="/static/app.css">
+{# htmx 2.0.4, vendored; see app/web/static/VENDOR.md #}
+<script src="/static/htmx.min.js" integrity="sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LTtG6dMp+" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+{% if dev_banner %}
+<div class="dev-banner" role="note"><strong>DEV</strong> {{ t.dev_banner }}</div>
+{% endif %}
+<header class="site-header">
+  <p class="brand">{{ t.app_name }}</p>
+</header>
+{% include "_main.html" %}
+<footer class="site-footer">
+  <p>{{ t.footer.source_note }}</p>
+  <p>{{ t.footer.commit }}: <span id="commit">{{ commit_html }}</span></p>
+</footer>
+</body>
+</html>

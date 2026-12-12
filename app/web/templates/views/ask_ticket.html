@@ -1,0 +1,9 @@
+<h1>{{ t.status.heading }}</h1>
+<form method="post" action="/ticket" hx-post="/ticket" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+  <label for="ticket">{{ t.status.label }}</label>
+  <input id="ticket" name="ticket" type="text" inputmode="text" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="40" required aria-describedby="ticket-hint" data-autofocus>
+  <p id="ticket-hint" class="hint">{{ t.status.hint }}</p>
+  <button type="submit" class="primary">{{ t.status.submit }}</button>
+</form>
+{% include "_abandon.html" %}

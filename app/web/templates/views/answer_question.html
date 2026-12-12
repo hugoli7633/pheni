@@ -1,0 +1,18 @@
+<h1>{{ t.chat.heading }}</h1>
+<ol class="transcript" aria-label="{{ t.chat.heading }}">
+{% for role, text in transcript %}
+  <li class="bubble {{ 'from-member' if role == 'member' else 'from-assistant' }}">
+    <span class="who">{{ t.chat.you if role == 'member' else t.chat.assistant }}</span>
+    <p>{{ text }}</p>
+  </li>
+{% endfor %}
+</ol>
+<form method="post" action="/message" hx-post="/message" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button, find textarea">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+  <label for="text">{{ t.chat.answer_label }}</label>
+  <textarea id="text" name="text" rows="4" maxlength="{{ limits.max_input_chars }}" required autocomplete="off" aria-describedby="skip-hint" data-autofocus></textarea>
+  <p id="skip-hint" class="hint">{{ t.chat.skip_hint }}</p>
+  <button type="submit" class="primary">{{ t.describe.send }}</button>
+  {% include "_busy.html" %}
+</form>
+{% include "_abandon.html" %}

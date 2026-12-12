@@ -34,7 +34,9 @@ def test_defaults():
 
 
 def test_healthz_and_headers():
-    app = create_app(load_settings({"PHENI_COMMIT_SHA": "abcdef1234"}))
+    app = create_app(
+        load_settings({"PHENI_COMMIT_SHA": "abcdef1234", "PHENI_DEV_FAKE_STORAGE": "1"})
+    )
     with TestClient(app) as c:
         r = c.get("/healthz")
     assert r.status_code == 200
@@ -44,6 +46,8 @@ def test_healthz_and_headers():
 
 
 def test_no_openapi_docs_exposed():
-    with TestClient(create_app(load_settings({"PHENI_COMMIT_SHA": "abcdef1"}))) as c:
+    with TestClient(
+        create_app(load_settings({"PHENI_COMMIT_SHA": "abcdef1", "PHENI_DEV_FAKE_STORAGE": "1"}))
+    ) as c:
         assert c.get("/docs").status_code == 404
         assert c.get("/openapi.json").status_code == 404

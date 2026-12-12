@@ -1,0 +1,17 @@
+<h1>{{ t.start.heading }}</h1>
+<p class="lead">{{ t.tagline }}</p>
+<form class="choices" method="post" action="/start" hx-post="/start" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+  <button type="submit" name="entry" value="opinion" class="choice primary" aria-describedby="hint-opinion">{{ t.start.opinion }}</button>
+  <p id="hint-opinion" class="hint">{{ t.start.opinion_hint }}</p>
+  <button type="submit" name="entry" value="status" class="choice" aria-describedby="hint-status">{{ t.start.status }}</button>
+  <p id="hint-status" class="hint">{{ t.start.status_hint }}</p>
+  <button type="submit" name="entry" value="feedback" class="choice" aria-describedby="hint-feedback">{{ t.start.feedback }}</button>
+  <p id="hint-feedback" class="hint">{{ t.start.feedback_hint }}</p>
+</form>
+<section class="privacy" aria-labelledby="privacy-h">
+  <h2 id="privacy-h">{{ t.privacy.heading }}</h2>
+  <ul>
+  {% for p in t.privacy.points %}<li>{{ p }}</li>{% endfor %}
+  </ul>
+</section>
