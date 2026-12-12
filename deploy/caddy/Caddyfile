@@ -1,24 +1,61 @@
-# Reverse proxy for フェニ酱 (privacy constraint 3).
+# Reverse proxy for フェニ酱 (PROJECT_SPEC.md §5, deploy/README.md).
 #
-# There is deliberately NO `log` directive: Caddy writes no access log unless
-# one is configured. tests/privacy/test_repo_hygiene.py keeps it that way.
-# TLS terminates on this machine (Tailscale Funnel -> Caddy -> app).
-
+# Privacy (CLAUDE.md): there is deliberately NO `log` directive, so Caddy
+# writes no per-request access log -- only its own error output, which carries
+# no request bodies and no client IPs. The app sets its own security headers
+# (including CSP), so Caddy adds headers to the maintenance page only and
+# never overrides the app.
+#
+# Maintenance mode: touch {$PHENI_DATA_DIR}/maintenance.flag to serve
+# deploy/caddy/maintenance.html (503) for every path; the same page is served
+# when the app fails with 502/503/504. See deploy/README.md.
 {
 	admin off
 }
 
 :8080 {
+	# Compress text responses; the maintenance page benefits too.
 	encode gzip
 
-	reverse_proxy 127.0.0.1:8000 {
-		# Upstream down -> static maintenance page (handled below).
+	# Maintenance flag: the presence of this file is the switch, its content
+	# is ignored (see deploy/README.md).
+	@flagged file {$PHENI_DATA_DIR:/srv/pheni/data}/maintenance.flag
+
+	# Flag present: serve the static maintenance page for EVERY path, 503.
+	# `templates` fills in the {{ include ... }} placeholders, `file_server`
+	# serves the file and forces the status to 503.
+	handle @flagged {
+		root * {$PHENI_CADDY_ROOT:/srv/pheni/deploy/caddy}
+		rewrite * /maintenance.html
+		templates
+		file_server {
+			status 503
+		}
+		# The app is not involved here, so the page sets its own minimal
+		# headers. No CSP on purpose: the app's CSP must stay untouched for
+		# proxied pages, and Caddy must not override it.
+		header X-Content-Type-Options "nosniff"
+		header X-Frame-Options "DENY"
+		header Referrer-Policy "no-referrer"
+	}
+
+	# Normal traffic: reverse proxy to the app. No access log is written, so
+	# client IPs and request bodies never reach disk.
+	reverse_proxy {$PHENI_APP_UPSTREAM:127.0.0.1:8000} {
+		# Keep a failing upstream out of rotation briefly.
 		fail_duration 10s
 	}
 
+	# App down or erroring (502/503/504): same maintenance page, forced 503.
 	handle_errors 502 503 504 {
 		root * {$PHENI_CADDY_ROOT:/srv/pheni/deploy/caddy}
 		rewrite * /maintenance.html
-		file_server
+		templates
+		file_server {
+			status 503
+		}
+		header X-Content-Type-Options "nosniff"
+		header X-Frame-Options "DENY"
+		header Referrer-Policy "no-referrer"
 	}
 }

@@ -121,3 +121,6 @@ errors:
 footer:
   commit: 当前版本
   source_note: 本页面的代码和提示词全部公开。
+
+announcements:
+  region: 来自服务的通知
