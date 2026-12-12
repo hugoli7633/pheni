@@ -1,7 +1,7 @@
 """``pheni`` entry point: dispatch to representative-side subcommands.
 
-Currently ``decrypt``, ``summarize`` and ``ticket`` (PROJECT_SPEC.md §7).
-``draft`` and ``publish`` will each get their own module under ``cli/`` and
+Currently ``decrypt``, ``summarize``, ``ticket`` and ``publish``
+(PROJECT_SPEC.md §7). ``draft`` will get its own module under ``cli/`` and
 register a subparser in :func:`_build_parser` the same way the others do.
 Exit codes: 0 ok, 2 usage/data error (argparse's own error code is 2 too).
 """
@@ -12,7 +12,7 @@ import argparse
 import sys
 from collections.abc import Sequence
 
-from cli import decrypt, summarize, ticket
+from cli import decrypt, publish, summarize, ticket
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -24,6 +24,7 @@ def _build_parser() -> argparse.ArgumentParser:
     decrypt.register(subparsers)
     summarize.register(subparsers)
     ticket.register(subparsers)
+    publish.register(subparsers)
     return parser
 
 

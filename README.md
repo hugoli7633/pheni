@@ -133,7 +133,7 @@ key; it refuses to start without a valid `PHENI_AGE_RECIPIENTS`.
 ## Representative CLI
 
 The representative's offline tools (PROJECT_SPEC §7) install as `pheni`.
-Today it has the `decrypt`, `summarize` and `ticket` commands.
+Today it has the `decrypt`, `summarize`, `ticket` and `publish` commands.
 
 ### `pheni decrypt` — the only place the private key lives
 
@@ -205,8 +205,36 @@ pheni ticket stats                         # counts per status only
 ```
 
 Statuses: `received`, `discussing`, `submitted_to_company`, `answered`,
-`closed`. Exit codes: 0 ok, 2 usage/data error. `draft` and `publish` follow
-the same subcommand structure later.
+`closed`. Exit codes: 0 ok, 2 usage/data error. `draft` follows the same
+subcommand structure later.
+
+### `pheni publish` — the monthly public progress report
+
+Generates the Markdown report the representative posts for **all** members
+(PROJECT_SPEC §7). Everything in it is public, so it never contains ticket
+ids, ticket hashes, summaries or dates finer than the month; counts of 1–2
+are shown as `3件未満 / 少于3件` (0 shows as 0) so a small number can never
+single out one member. The ticket index is opened read-only (`mode=ro`), so
+publishing can never modify the database. No LLM call is made.
+
+```sh
+pheni publish --month 2026-05                       # -> ./publish-2026-05.md
+pheni publish --month 2026-05 --topics ./topics.yaml --commit abc1234
+```
+
+The report is one Markdown file — a Japanese section built from
+`config/publish_template_ja.md`, then a Chinese section from
+`config/publish_template_zh.md` — with the month, per-status counts (labels
+from the web locales), the topics you hand-wrote in `--topics` (a small YAML:
+`{title_ja, title_zh, status, note_ja, note_zh}`; a malformed file is exit 2
+naming the offending field, never a crash), the deployed commit hash (only
+with `--commit`, omitted otherwise) and a fixed footer on how data is handled.
+The index stores `updated_at` as a date only, so when the creation month of a
+ticket is not knowable the report says so and shows current totals only.
+
+`--out` defaults to `publish-YYYY-MM.md` and is written mode 0600 with
+`O_EXCL` (never overwritten). Exit codes: 0 ok, 2 usage/data error (bad
+`--month`/`--commit`, missing or malformed `--topics`, `--out` exists).
 
 ## Test
 
