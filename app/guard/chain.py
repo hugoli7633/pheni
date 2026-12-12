@@ -1,0 +1,425 @@
+"""The Guard harness: an ordered chain of layers in front of the task engine.
+
+Each request passes the layers in this order; the first rejection wins::
+
+    0. ControlLayer          global switches (maintenance / read-only / pause)
+    1. [slot] access code    P2 step 2 — not in this PR (owner decision pending)
+    2. [slot] IP-hash rate   P2 step 2 — not in this PR (owner decision pending)
+    3. SessionRateLayer      token bucket: 1 message / 3 s per session
+    4. InputLayer            length, line count, binary / control characters
+    5. BudgetLayer           counts turns (exhaustion degrades, never rejects)
+    6. OffTopicLayer         rule-based redirect; N strikes end the session
+    7. ConcurrencyLayer      reserve an LLM slot; queue full -> busy page
+
+The circuit breaker and the budget's token / duration limits are enforced
+where the LLM is actually called (:class:`app.guard.llm.GuardedLLM`), so a
+tripped breaker or a spent budget degrades the session to the static form
+instead of rejecting the member.
+
+To add a layer, implement :class:`Layer` and insert it into
+:func:`default_layers` at its slot; nothing else changes. A layer gets a
+:class:`GuardContext` (action, form, per-session state, clock) and returns a
+:class:`GuardDecision` to reject, or ``None`` to pass the request on.
+
+Privacy: all state is in memory, keyed by the session id the session store
+already holds; nothing is written to disk (control.json is only read) and
+logs carry only event names and error codes.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+import unicodedata
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from fastapi import Request
+
+from app.guard.breaker import BreakerState, CircuitBreaker
+from app.guard.budget import SessionBudget, current_budget
+from app.guard.concurrency import LLMGate, Ticket
+from app.guard.control import ControlFlags, ControlSource, StaticControl
+from app.guard.limits import GuardLimits, load_limits
+from app.guard.llm import GuardedLLM
+from app.guard.offtopic import is_off_topic
+from app.logs import log_event
+from app.web.guard_hook import ALLOW, Action, GuardDecision, ServiceStatus
+from app.web.security import SESSION_COOKIE
+
+logger = logging.getLogger("app.guard")
+
+# Actions that belong to an existing session.
+_SESSION_ACTIONS = frozenset({"message", "static_form", "confirm", "ticket", "abandon"})
+# Free-text fields checked by the input layer, and those limited to
+# max_message_chars (the static-form summary has the engine's own limit).
+_TEXT_FIELDS = ("text", "note", "summary", "ticket")
+_MESSAGE_FIELDS = ("text", "note")
+_ALLOWED_CONTROLS = frozenset("\t\n\r")
+_NONCHARACTERS = frozenset("\ufffe\uffff")
+
+
+class Clock(Protocol):
+    def __call__(self) -> float: ...
+
+
+@dataclass(repr=False)
+class GuardSessionState:
+    """Per-session guard state (memory only, wiped with the session)."""
+
+    budget: SessionBudget
+    bucket_tokens: float = 1.0
+    bucket_at: float = 0.0
+    off_topic_strikes: int = 0
+
+    def __repr__(self) -> str:
+        return "GuardSessionState(<redacted>)"
+
+
+@dataclass(repr=False)
+class GuardContext:
+    request: Request | None
+    action: Action
+    form: Mapping[str, Any]
+    now: float
+    flags: ControlFlags
+    sid: str | None = None
+    state: GuardSessionState | None = None
+    ticket: Ticket | None = None
+    notice_code: str | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def value(self, name: str) -> str:
+        value = self.form.get(name)
+        return value if isinstance(value, str) else ""
+
+    @property
+    def uses_llm(self) -> bool:
+        """May this request reach the LLM?"""
+        if self.action == "message":
+            return True
+        return self.action == "confirm" and self.value("action") == "revise"
+
+    def __repr__(self) -> str:
+        return f"GuardContext(action={self.action})"
+
+
+class Layer(Protocol):
+    name: str
+
+    async def check(self, ctx: GuardContext) -> GuardDecision | None: ...
+
+
+def reject(code: str, status: int = 429, **kw: Any) -> GuardDecision:
+    return GuardDecision(allowed=False, error_code=code, status_code=status, **kw)
+
+
+# ---------------------------------------------------------------- layers
+
+
+class ControlLayer:
+    """Maintenance: everything but abandon. Read-only: only ticket lookups.
+    Pause: no new opinion / feedback sessions (status lookups still work)."""
+
+    name = "control"
+
+    async def check(self, ctx: GuardContext) -> GuardDecision | None:
+        flags, action = ctx.flags, ctx.action
+        if flags.maintenance:
+            if action == "abandon":
+                return None
+            return reject("GUARD_MAINTENANCE", 503, view="maintenance")
+        new_session = action == "start" and ctx.value("entry") != "status"
+        if flags.read_only:
+            if action in ("view", "lang", "ticket", "abandon"):
+                ctx.notice_code = "GUARD_READ_ONLY"
+                return None
+            if action == "start" and not new_session:
+                return None
+            return reject("GUARD_READ_ONLY", 503)
+        if flags.pause_new_sessions:
+            if new_session:
+                return reject("GUARD_PAUSED", 503)
+            if action in ("view", "lang"):
+                ctx.notice_code = "GUARD_PAUSED"
+        return None
+
+
+class SessionRateLayer:
+    """Token bucket per session: capacity 1, one token per interval."""
+
+    name = "session_rate"
+
+    def __init__(self, interval_s: float) -> None:
+        self.interval_s = interval_s
+
+    async def check(self, ctx: GuardContext) -> GuardDecision | None:
+        st = ctx.state
+        if st is None or not ctx.uses_llm or self.interval_s <= 0:
+            return None
+        st.bucket_tokens = min(1.0, st.bucket_tokens + (ctx.now - st.bucket_at) / self.interval_s)
+        st.bucket_at = ctx.now
+        if st.bucket_tokens < 1.0:
+            return reject("GUARD_RATE_SESSION", 429, keep_draft=True)
+        st.bucket_tokens -= 1.0
+        return None
+
+
+def has_binary(text: str) -> bool:
+    """Control characters (other than tab / newline), lone surrogates, U+FFFE/FFFF.
+
+    Private-use and not-yet-assigned code points are allowed: IMEs and new
+    emoji use them, and they are not a sign of a binary paste."""
+    for ch in text:
+        if ch in _ALLOWED_CONTROLS:
+            continue
+        if unicodedata.category(ch) in ("Cc", "Cs") or ch in _NONCHARACTERS:
+            return True
+    return False
+
+
+class InputLayer:
+    name = "input"
+
+    def __init__(self, max_chars: int, max_lines: int) -> None:
+        self.max_chars = max_chars
+        self.max_lines = max_lines
+
+    async def check(self, ctx: GuardContext) -> GuardDecision | None:
+        for name in _TEXT_FIELDS:
+            value = ctx.value(name)
+            if not value:
+                continue
+            if has_binary(value):
+                return reject("GUARD_INPUT_BINARY", 400)
+            if name in _MESSAGE_FIELDS:
+                if len(value) > self.max_chars:
+                    return reject("GUARD_INPUT_TOO_LONG", 400, keep_draft=True)
+                if value.count("\n") + 1 > self.max_lines:
+                    return reject("GUARD_INPUT_PASTE", 400, keep_draft=True)
+        return None
+
+
+class BudgetLayer:
+    """Counts member turns. The LLM wrapper enforces the budget (degrade)."""
+
+    name = "budget"
+
+    async def check(self, ctx: GuardContext) -> GuardDecision | None:
+        if ctx.state is not None and ctx.action == "message":
+            ctx.state.budget.add_turn()
+            if ctx.state.budget.exhausted_reason(ctx.now) is not None:
+                log_event(logger, "guard.budget_exhausted")
+        return None
+
+
+class OffTopicLayer:
+    name = "off_topic"
+
+    def __init__(self, max_strikes: int) -> None:
+        self.max_strikes = max_strikes
+
+    async def check(self, ctx: GuardContext) -> GuardDecision | None:
+        st = ctx.state
+        if st is None or ctx.action != "message" or not is_off_topic(ctx.value("text")):
+            return None
+        st.off_topic_strikes += 1
+        if self.max_strikes and st.off_topic_strikes >= self.max_strikes:
+            return reject("GUARD_OFF_TOPIC_END", 200, end_session=True)
+        return reject("GUARD_OFF_TOPIC", 200)
+
+
+class ConcurrencyLayer:
+    """Reserve a place in the LLM line; full line -> busy page at once."""
+
+    name = "concurrency"
+
+    def __init__(self, gate: LLMGate, breaker: CircuitBreaker) -> None:
+        self.gate = gate
+        self.breaker = breaker
+
+    async def check(self, ctx: GuardContext) -> GuardDecision | None:
+        if not ctx.uses_llm or ctx.state is None:
+            return None
+        if self.breaker.state == BreakerState.OPEN:
+            return None  # no LLM call will happen: static form, no slot needed
+        ticket = self.gate.reserve()
+        if ticket is None:
+            return reject("GUARD_BUSY", 503, view="busy", keep_draft=True)
+        ctx.ticket = ticket
+        return None
+
+
+# ---------------------------------------------------------------- lease
+
+
+class GuardLease:
+    """Held around the engine call: waits for the LLM slot, exposes the budget."""
+
+    def __init__(self, ticket: Ticket | None, budget: SessionBudget | None) -> None:
+        self._ticket = ticket
+        self._budget = budget
+        self._token: Any = None
+
+    async def acquire(self) -> bool:
+        if self._ticket is not None and not await self._ticket.acquire():
+            log_event(logger, "guard.queue_timeout", error_code="GUARD_BUSY")
+            return False
+        self._token = current_budget.set(self._budget)
+        return True
+
+    def release(self) -> None:
+        if self._token is not None:
+            try:
+                current_budget.reset(self._token)
+            except ValueError:  # different context; harmless
+                current_budget.set(None)
+            self._token = None
+        if self._ticket is not None:
+            self._ticket.release()
+
+
+# ---------------------------------------------------------------- chain
+
+
+def default_layers(chain: GuardChain) -> list[Layer]:
+    lim = chain.limits
+    return [
+        ControlLayer(),
+        # SLOT 1 — access code (P2 step 2): AccessCodeLayer(...) goes here.
+        # SLOT 2 — per-IP-hash rate (P2 step 2): IpRateLayer(DailyIpSessionQuota(...))
+        #          goes here; it must hash the IP with app.guard.ip_hash only.
+        SessionRateLayer(lim.rate.per_session_seconds_between_messages),
+        InputLayer(lim.input.max_message_chars, lim.input.max_message_lines),
+        BudgetLayer(),
+        OffTopicLayer(lim.off_topic.max_strikes),
+        ConcurrencyLayer(chain.gate, chain.breaker),
+    ]
+
+
+class GuardChain:
+    """The real :class:`app.web.guard_hook.Guard` (plus the GuardHarness extras)."""
+
+    def __init__(
+        self,
+        limits: GuardLimits | None = None,
+        *,
+        control: ControlSource | StaticControl | None = None,
+        clock: Clock = time.monotonic,
+        layers: Callable[[GuardChain], Sequence[Layer]] = default_layers,
+    ) -> None:
+        self.limits = limits or GuardLimits()
+        self.control = control or StaticControl()
+        self.clock = clock
+        c = self.limits.concurrency
+        self.gate = LLMGate(c.llm_parallel, c.queue_size, c.queue_wait_seconds)
+        self.breaker = CircuitBreaker(self.limits.circuit_breaker, clock=clock)
+        self._sessions: dict[str, GuardSessionState] = {}
+        self._is_live: Callable[[str], bool] | None = None
+        self.layers: list[Layer] = list(layers(self))
+
+    @property
+    def max_message_chars(self) -> int:
+        return self.limits.input.max_message_chars
+
+    # -- GuardHarness extras
+
+    def wrap_llm(self, llm: Any) -> GuardedLLM:
+        return GuardedLLM(llm, self.breaker, clock=self.clock)
+
+    def bind_sessions(self, is_live: Callable[[str], bool]) -> None:
+        self._is_live = is_live
+
+    def forget_session(self, sid: str) -> None:
+        self._sessions.pop(sid, None)
+
+    def prune(self) -> None:
+        if self._is_live is None:
+            return
+        for sid in [s for s in self._sessions if not self._is_live(s)]:
+            self._sessions.pop(sid, None)
+
+    def status(self) -> ServiceStatus:
+        flags = self.control.flags()
+        if flags.maintenance or flags.read_only:
+            return "maintenance"
+        if self.breaker.is_open:
+            return "degraded"
+        if self.gate.busy or flags.pause_new_sessions:
+            return "busy"
+        return "ok"
+
+    # -- per-session state
+
+    def _state_for(self, sid: str | None, now: float) -> GuardSessionState | None:
+        if not sid:
+            return None
+        if self._is_live is not None and not self._is_live(sid):
+            self._sessions.pop(sid, None)
+            return None  # unknown / expired cookie: keep no state for it
+        st = self._sessions.get(sid)
+        if st is None:
+            st = GuardSessionState(
+                budget=SessionBudget(self.limits.session_budget, started_at=now),
+                bucket_at=now,
+            )
+            self._sessions[sid] = st
+        return st
+
+    # -- the hook
+
+    async def check(self, request: Request, action: Action) -> GuardDecision:
+        form: Mapping[str, Any] = {}
+        if request.method == "POST":
+            form = await request.form()  # already parsed (and size-capped) by the web layer
+        return await self.check_parts(action, form, request.cookies.get(SESSION_COOKIE), request)
+
+    async def check_parts(
+        self,
+        action: Action,
+        form: Mapping[str, Any],
+        sid: str | None,
+        request: Request | None = None,
+    ) -> GuardDecision:
+        now = self.clock()
+        ctx = GuardContext(
+            request=request,
+            action=action,
+            form=form,
+            now=now,
+            flags=self.control.flags(),
+            sid=sid if action in _SESSION_ACTIONS else None,
+        )
+        ctx.state = self._state_for(ctx.sid, now)
+        for layer in self.layers:
+            decision = await layer.check(ctx)
+            if decision is not None and not decision.allowed:
+                if ctx.ticket is not None:
+                    ctx.ticket.release()
+                log_event(logger, f"guard.rejected.{layer.name}", error_code=decision.error_code)
+                return decision
+        if ctx.ticket is None and ctx.state is None and ctx.notice_code is None:
+            return ALLOW
+        lease = (
+            GuardLease(ctx.ticket, ctx.state.budget if ctx.state else None)
+            if ctx.ticket is not None or ctx.state is not None
+            else None
+        )
+        return GuardDecision(allowed=True, notice_code=ctx.notice_code, lease=lease)
+
+    def __repr__(self) -> str:
+        return f"GuardChain(layers={[layer.name for layer in self.layers]})"
+
+
+def build_guard(settings: Any, *, limits: GuardLimits | None = None) -> GuardChain:
+    """The production guard: limits from config/limits.yaml + env, control.json
+    in PHENI_DATA_DIR."""
+    limits = limits or load_limits()
+    storage = getattr(settings, "storage", None)
+    control: ControlSource | StaticControl
+    if storage is not None:
+        control = ControlSource(storage.data_dir, reread_s=limits.control.reread_seconds)
+    else:
+        control = StaticControl()
+    return GuardChain(limits, control=control)

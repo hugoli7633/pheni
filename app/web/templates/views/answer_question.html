@@ -10,7 +10,7 @@
 <form method="post" action="/message" hx-post="/message" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button, find textarea">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
   <label for="text">{{ t.chat.answer_label }}</label>
-  <textarea id="text" name="text" rows="4" maxlength="{{ limits.max_input_chars }}" required autocomplete="off" aria-describedby="skip-hint" data-autofocus></textarea>
+  <textarea id="text" name="text" rows="4" maxlength="{{ limits.max_input_chars }}" required autocomplete="off" aria-describedby="skip-hint" data-autofocus>{{ draft or '' }}</textarea>
   <p id="skip-hint" class="hint">{{ t.chat.skip_hint }}</p>
   <button type="submit" class="primary">{{ t.describe.send }}</button>
   {% include "_busy.html" %}

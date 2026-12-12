@@ -1,0 +1,424 @@
+"""The Guard wired into the web app: busy page, breaker -> static form, budget,
+off-topic session end, global switches, /status."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from dataclasses import replace
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import load_settings
+from app.guard import GuardChain, GuardLimits
+from app.guard.control import CONTROL_FILE, ControlSource
+from app.guard.limits import BudgetLimits, ConcurrencyLimits, RateLimits
+from app.web.main import create_app
+from tests.unit.test_web_flow import (
+    QUESTION,
+    RAW,
+    RAW2,
+    SHA,
+    SUMMARY,
+    Browser,
+    Fail,
+    FakeLLM,
+    assert_clean_logs,
+    logs,  # noqa: F401 - fixture
+    opinion_llm,
+)
+
+OFF = "讲个笑话吧 rawmark-off"
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.t = 5000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def view_of(html: str) -> str:
+    marker = 'data-view="'
+    i = html.index(marker) + len(marker)
+    return html[i : html.index('"', i)]
+
+
+@pytest.fixture
+def make(tmp_path) -> Iterator[Any]:
+    clients: list[TestClient] = []
+
+    def factory(
+        llm: Any,
+        *,
+        clock: Clock | None = None,
+        **limit_sections: Any,
+    ) -> tuple[Browser, GuardChain, Clock]:
+        clock = clock or Clock()
+        limits = replace(
+            GuardLimits(),
+            **{"rate": RateLimits(per_session_seconds_between_messages=0), **limit_sections},
+        )
+        data_dir = tmp_path / "data"
+        guard = GuardChain(
+            limits, control=ControlSource(data_dir, reread_s=0, clock=clock), clock=clock
+        )
+        settings = load_settings(
+            {
+                "PHENI_COMMIT_SHA": SHA,
+                "PHENI_DATA_DIR": str(data_dir),
+                "PHENI_DEV_FAKE_STORAGE": "1",
+            }
+        )
+        app = create_app(settings, llm=llm, guard=guard)
+        client = TestClient(app, base_url="https://testserver")
+        client.__enter__()
+        clients.append(client)
+        return Browser(client), guard, clock
+
+    yield factory
+    for c in clients:
+        c.__exit__(None, None, None)
+
+
+def set_control(tmp_path, text: str) -> None:
+    (tmp_path / "data").mkdir(exist_ok=True)
+    (tmp_path / "data" / CONTROL_FILE).write_text(text, encoding="utf-8")
+
+
+def start(b: Browser, entry: str = "opinion"):  # type: ignore[no-untyped-def]
+    """A fresh session (as a new browser would)."""
+    b.c.cookies.clear()
+    b.get("/")
+    return b.post("/start", {"entry": entry})
+
+
+# ---------------------------------------------------------------- happy path
+
+
+def test_full_flow_passes_guard(make, logs):  # noqa: F811
+    llm = opinion_llm()
+    b, guard, _ = make(llm)
+    start(b)
+    r = b.post("/message", {"text": RAW})
+    assert view_of(r.text) == "answer_question" and QUESTION in r.text
+    r = b.post("/message", {"text": RAW2})
+    assert view_of(r.text) == "confirm_summary"
+    r = b.post("/confirm", {"action": "confirm"})
+    assert view_of(r.text) == "ticket_issued"
+    assert guard._sessions == {}  # forgotten when the session ended
+    assert guard.gate._reserved == 0
+    assert_clean_logs(logs.getvalue())
+
+
+# ---------------------------------------------------------------- input / rate
+
+
+def test_input_too_long_keeps_draft_and_view(make, logs):  # noqa: F811
+    b, _, _ = make(opinion_llm())
+    start(b)
+    long = RAW + "あ" * 800
+    r = b.post("/message", {"text": long})
+    assert r.status_code == 400 and view_of(r.text) == "describe"
+    assert "800 文字まで" in r.text
+    assert long in r.text  # given back to the member to shorten
+    r = b.post("/message", {"text": "abc\x00def"})
+    assert r.status_code == 400 and "送れない文字" in r.text
+    assert_clean_logs(logs.getvalue(), long)
+
+
+def test_session_rate_limit(make):
+    clock = Clock()
+    b, _, _ = make(
+        opinion_llm(), clock=clock, rate=RateLimits(per_session_seconds_between_messages=3)
+    )
+    start(b)
+    r = b.post("/message", {"text": RAW})
+    assert view_of(r.text) == "answer_question"
+    clock.t += 1
+    r = b.post("/message", {"text": RAW2})
+    assert r.status_code == 429 and view_of(r.text) == "answer_question"
+    assert "少し間をあけて" in r.text and RAW2 in r.text
+    clock.t += 3
+    r = b.post("/message", {"text": RAW2})
+    assert view_of(r.text) == "confirm_summary"
+
+
+# ---------------------------------------------------------------- concurrency
+
+
+def test_queue_full_returns_busy_page(make):
+    llm = opinion_llm()
+    b, guard, _ = make(llm, concurrency=ConcurrencyLimits(llm_parallel=1, queue_size=0))
+    start(b)
+    held = guard.gate.reserve()  # someone else is in the LLM
+    assert held is not None
+    r = b.post("/message", {"text": RAW})
+    assert r.status_code == 503 and view_of(r.text) == "busy"
+    assert "現在混み合っています" in r.text and "现在有点忙" in r.text
+    assert RAW in r.text  # the unsent text, to copy
+    assert llm.calls == []
+    held.release()
+    b.get("/")
+    r = b.post("/message", {"text": RAW})
+    assert view_of(r.text) == "answer_question"  # session survived
+    assert guard.gate._reserved == 0
+
+
+def test_queue_wait_timeout_shows_busy(make):
+    llm = opinion_llm()
+    b, guard, _ = make(
+        llm, concurrency=ConcurrencyLimits(llm_parallel=1, queue_size=1, queue_wait_seconds=0.05)
+    )
+    start(b)
+    held = guard.gate.reserve()
+    assert held is not None
+
+    async def hold() -> None:
+        assert await held.acquire()
+
+    b.c.portal.call(hold)  # type: ignore[union-attr]
+    r = b.post("/message", {"text": RAW})
+    assert r.status_code == 503 and view_of(r.text) == "busy"
+    assert llm.calls == []
+    b.c.portal.call(held.release)  # type: ignore[union-attr]
+    assert guard.gate._reserved == 0
+
+
+# ---------------------------------------------------------------- breaker
+
+
+def test_breaker_open_degrades_new_sessions_to_static_form(make, logs):  # noqa: F811
+    llm = FakeLLM(clarify=[Fail()])
+    b, guard, clock = make(llm)
+    for _ in range(3):
+        start(b)
+        r = b.post("/message", {"text": RAW})
+        assert view_of(r.text) == "static_form"
+    assert guard.breaker.is_open and len(llm.calls) == 3
+    start(b)
+    r = b.post("/message", {"text": RAW})
+    assert view_of(r.text) == "static_form"
+    assert len(llm.calls) == 3  # not called while open
+    r = b.c.get("/status")
+    assert 'data-status="degraded"' in r.text
+    # Static form still works end to end.
+    r = b.post("/form", {"summary": SUMMARY, "category": "hours"})
+    assert view_of(r.text) == "confirm_summary"
+    r = b.post("/confirm", {"action": "confirm"})
+    assert view_of(r.text) == "ticket_issued"
+    assert "error_code=LLM_CIRCUIT_OPEN" in logs.getvalue()
+    # Half-open after the cool-down: the next call probes and closes it.
+    llm.script["clarify"] = [{"missing": [], "question": ""}]
+    llm.script["categorize"] = [{"category": "hours"}]
+    llm.script["anonymize"] = [{"summary": SUMMARY}]
+    clock.t += guard.limits.circuit_breaker.cooldown_seconds
+    start(b)
+    r = b.post("/message", {"text": RAW})
+    assert view_of(r.text) == "confirm_summary"
+    assert not guard.breaker.is_open
+    assert_clean_logs(logs.getvalue())
+
+
+# ---------------------------------------------------------------- budget
+
+
+def test_turn_budget_exhausted_moves_to_static_form(make):
+    llm = FakeLLM(
+        clarify=[{"missing": ["frequency"], "question": QUESTION}],
+    )
+    b, _, _ = make(llm, session_budget=BudgetLimits(max_turns=2))
+    start(b)
+    b.post("/message", {"text": RAW})
+    r = b.post("/message", {"text": RAW2})
+    assert view_of(r.text) == "answer_question"
+    calls = len(llm.calls)
+    r = b.post("/message", {"text": RAW2})
+    assert view_of(r.text) == "static_form"
+    assert len(llm.calls) == calls
+
+
+def test_token_budget_exhausted_keeps_confirmed_summary(make):
+    llm = FakeLLM(
+        clarify=[{"missing": [], "question": ""}],
+        categorize=[{"category": "hours"}],
+        anonymize=[{"summary": SUMMARY}],
+    )
+    b, guard, _ = make(llm, session_budget=BudgetLimits(max_tokens=10))
+    start(b)
+    # The first message's calls run (budget is checked before each call and
+    # the estimate is added after): clarify spends it, the rest degrade.
+    r = b.post("/message", {"text": RAW})
+    assert view_of(r.text) == "static_form"
+    assert [n for n, _ in llm.calls] == ["clarify"]
+
+
+def test_duration_budget_degrades_revise_but_keeps_summary(make):
+    llm = opinion_llm()
+    clock = Clock()
+    b, _, _ = make(llm, clock=clock, session_budget=BudgetLimits(max_minutes=30))
+    start(b)
+    b.post("/message", {"text": RAW})
+    r = b.post("/message", {"text": RAW2})
+    assert view_of(r.text) == "confirm_summary" and SUMMARY in r.text
+    calls = len(llm.calls)
+    clock.t += 31 * 60
+    r = b.post("/confirm", {"action": "revise", "note": "短く"})
+    assert view_of(r.text) == "static_form"
+    assert SUMMARY in r.text  # prefilled: nothing the member had is lost
+    assert len(llm.calls) == calls
+    r = b.post("/form", {"summary": SUMMARY, "category": "hours"})
+    r = b.post("/confirm", {"action": "confirm"})
+    assert view_of(r.text) == "ticket_issued"
+
+
+# ---------------------------------------------------------------- off-topic
+
+
+def test_off_topic_three_times_ends_session(make, logs):  # noqa: F811
+    llm = opinion_llm()
+    b, guard, _ = make(llm)
+    start(b)
+    for _ in range(2):
+        r = b.post("/message", {"text": OFF})
+        assert r.status_code == 200 and view_of(r.text) == "describe"
+        assert "職場についてのご意見" in r.text
+        assert OFF not in r.text  # not echoed back
+    r = b.post("/message", {"text": OFF})
+    assert view_of(r.text) == "ended"
+    assert "会話を終了しました" in r.text
+    assert (
+        "max-age=0" in r.headers["set-cookie"].lower()
+        or 'pheni_sid=""' in (r.headers["set-cookie"])
+    )
+    assert len(b.c.app.state.sessions) == 0  # type: ignore[attr-defined]
+    assert guard._sessions == {}
+    assert llm.calls == []
+    assert_clean_logs(logs.getvalue(), "笑话")
+
+
+def test_off_topic_message_in_zh_session(make):
+    b, _, _ = make(opinion_llm())
+    b.get("/")
+    b.post("/start", {"entry": "opinion", "lang": "zh"})
+    r = b.post("/message", {"text": "帮我写一个Python脚本"})
+    assert "只负责听取大家对职场的意见" in r.text
+
+
+# ---------------------------------------------------------------- switches
+
+
+def test_maintenance_mode(make, tmp_path):
+    b, guard, _ = make(opinion_llm())
+    start(b)
+    token = b.csrf
+    set_control(tmp_path, json.dumps({"maintenance": True}))
+    r = b.c.get("/")
+    assert r.status_code == 503 and view_of(r.text) == "maintenance"
+    assert "メンテナンス中" in r.text and "维护中" in r.text
+    r = b.post("/message", {"text": RAW})
+    assert r.status_code == 503 and view_of(r.text) == "maintenance"
+    r = b.c.post("/start", data={"entry": "status", "csrf": "x"})
+    assert r.status_code == 503
+    assert 'data-status="maintenance"' in b.c.get("/status").text
+    r = b.post("/abandon", {"csrf": token or ""})  # wiping one's own session still works
+    assert view_of(r.text) == "ended"
+    set_control(tmp_path, json.dumps({"maintenance": False}))
+    assert b.c.get("/").status_code == 200
+
+
+def test_read_only_mode_only_ticket_lookup(make, tmp_path):
+    b, _, _ = make(opinion_llm())
+    start(b)  # an opinion session already running
+    set_control(tmp_path, json.dumps({"read_only": True}))
+    r = b.post("/message", {"text": RAW})
+    assert r.status_code == 503 and view_of(r.text) == "describe"
+    assert "進捗確認のみ" in r.text
+    b.post("/abandon")
+    r = b.get("/")
+    assert "進捗確認のみ" in r.text  # notice on the start page
+    r = b.post("/start", {"entry": "opinion"})
+    assert r.status_code == 503 and view_of(r.text) == "choose_entry"
+    r = b.post("/start", {"entry": "feedback"})
+    assert r.status_code == 503
+    b.get("/")
+    r = b.post("/start", {"entry": "status"})
+    assert view_of(r.text) == "ask_ticket"
+    r = b.post("/ticket", {"ticket": "ABCD-EFGH-JKMN"})
+    assert view_of(r.text) == "status_result"
+
+
+def test_pause_new_sessions(make, tmp_path):
+    b, _, _ = make(opinion_llm())
+    start(b)
+    set_control(tmp_path, json.dumps({"pause_new_sessions": True}))
+    r = b.post("/message", {"text": RAW})
+    assert view_of(r.text) == "answer_question"  # running session continues
+    other = Browser(b.c)
+    other.c.cookies.clear()
+    r = other.get("/")
+    assert "新しい受付を一時停止" in r.text
+    r = other.post("/start", {"entry": "opinion"})
+    assert r.status_code == 503 and "新しい受付を一時停止" in r.text
+    other.get("/")
+    r = other.post("/start", {"entry": "status"})
+    assert view_of(r.text) == "ask_ticket"
+    assert 'data-status="busy"' in b.c.get("/status").text
+
+
+@pytest.mark.parametrize(
+    "content", ["{", "[1]", '{"maintenance": "on"}', '{"nuke": true}', "\x00\xff"]
+)
+def test_malformed_control_file_is_normal_mode(make, tmp_path, logs, content):  # noqa: F811
+    set_control(tmp_path, content)
+    b, _, _ = make(opinion_llm())
+    r = start(b)
+    assert view_of(r.text) == "describe"
+    r = b.post("/message", {"text": RAW})
+    assert view_of(r.text) == "answer_question"
+    out = logs.getvalue()
+    assert "event=guard.control_malformed error_code=CONTROL_" in out
+    assert out.count("guard.control_malformed") == 1  # logged once, not per request
+    assert "nuke" not in out
+
+
+# ---------------------------------------------------------------- /status
+
+
+def test_status_page(make):
+    b, guard, _ = make(opinion_llm())
+    r = b.c.get("/status")
+    assert r.status_code == 200 and 'data-status="ok"' in r.text
+    assert SHA[:12] in r.text
+    r = b.c.get("/status", headers={"Accept": "application/json"})
+    assert r.json() == {"status": "ok", "commit": SHA}
+    held = [guard.gate.reserve() for _ in range(3)]
+    assert b.c.get("/status", headers={"Accept": "application/json"}).json()["status"] == "busy"
+    for t in held:
+        assert t is not None
+        t.release()
+
+
+def test_status_without_guard_is_ok(tmp_path):
+    settings = load_settings(
+        {"PHENI_COMMIT_SHA": SHA, "PHENI_DATA_DIR": str(tmp_path), "PHENI_DEV_FAKE_STORAGE": "1"}
+    )
+    with TestClient(create_app(settings, llm=None), base_url="https://testserver") as c:
+        assert c.get("/status", headers={"Accept": "application/json"}).json() == {
+            "status": "ok",
+            "commit": SHA,
+        }
+
+
+def test_guard_writes_only_control_file(make, tmp_path):
+    b, _, _ = make(opinion_llm())
+    start(b)
+    b.post("/message", {"text": OFF})
+    b.post("/message", {"text": RAW})
+    b.post("/message", {"text": RAW2})
+    b.post("/confirm", {"action": "confirm"})
+    data = tmp_path / "data"
+    assert not data.exists() or list(data.rglob("*")) == []

@@ -1,10 +1,13 @@
-"""Hook point for the Guard harness (PROJECT_SPEC.md section 3, P2).
+"""Hook point for the Guard harness (PROJECT_SPEC.md section 3).
 
 Every state-changing route calls ``await guard.check(request, action)``
-before it reaches the task engine. P1 ships :class:`AllowAll`; P2 replaces it
-with the real guard (access code, IP-hash + session rate limits, budgets,
-concurrency, circuit breaker, off-topic counter) by passing ``guard=`` to
-:func:`app.web.main.create_app`.
+before it reaches the task engine, and ``GET /`` calls it with ``"view"``.
+:class:`AllowAll` lets everything through (tests, P1); the real guard is
+:class:`app.guard.GuardChain`, passed as ``guard=`` to
+:func:`app.web.main.create_app` (``python -m app`` does this).
+
+A guard may also offer the optional :class:`GuardHarness` methods; the web
+layer uses them when present (LLM wrapping, session wipe, /status).
 
 Rules for implementations: read the client IP only to hash it in memory
 (:mod:`app.guard.ip_hash`), never log request bodies, and return a
@@ -14,12 +17,32 @@ Rules for implementations: read the client IP only to hash it in memory
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from fastapi import Request
 
 # What the member is trying to do; lets the guard budget per action.
-Action = Literal["start", "lang", "message", "static_form", "confirm", "ticket", "abandon"]
+# "view" is GET / (only global switches apply to it).
+Action = Literal["view", "start", "lang", "message", "static_form", "confirm", "ticket", "abandon"]
+
+# Special pages a rejection can ask for instead of the current view.
+GuardView = Literal["busy", "maintenance"]
+
+# Overall service state shown on GET /status (no counts: nothing that could
+# help de-anonymise a member).
+ServiceStatus = Literal["ok", "busy", "degraded", "maintenance"]
+
+
+class Lease(Protocol):
+    """Held by the web layer around the task engine call of one request."""
+
+    async def acquire(self) -> bool:
+        """False: waited too long for an LLM slot (show the busy page)."""
+        ...
+
+    def release(self) -> None:
+        """Idempotent; also frees a slot that was reserved but never acquired."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -29,6 +52,16 @@ class GuardDecision:
     # also the only thing logged.
     error_code: str | None = None
     status_code: int = 429
+    # Rejections: render this special page instead of the current view.
+    view: GuardView | None = None
+    # Rejections: end and wipe the member's session (e.g. off-topic limit).
+    end_session: bool = False
+    # Rejections: give the member back what they typed (e.g. too long).
+    keep_draft: bool = False
+    # Allowed requests: notice code (errors.<code>) shown with the page.
+    notice_code: str | None = None
+    # Allowed requests: hold this around the engine call (LLM slot + budget).
+    lease: Any = None  # Lease | None
 
 
 ALLOW = GuardDecision(allowed=True)
@@ -38,8 +71,23 @@ class Guard(Protocol):
     async def check(self, request: Request, action: Action) -> GuardDecision: ...
 
 
+@runtime_checkable
+class GuardHarness(Protocol):
+    """Optional extras of a full guard."""
+
+    def wrap_llm(self, llm: Any) -> Any: ...
+
+    def bind_sessions(self, is_live: Any) -> None: ...
+
+    def forget_session(self, sid: str) -> None: ...
+
+    def prune(self) -> None: ...
+
+    def status(self) -> ServiceStatus: ...
+
+
 class AllowAll:
-    """P1 placeholder: lets everything through."""
+    """Lets everything through (tests; P1 behaviour)."""
 
     async def check(self, request: Request, action: Action) -> GuardDecision:
         return ALLOW

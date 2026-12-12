@@ -1,0 +1,7 @@
+{% for lt in all_t %}
+<section class="bilingual" lang="{{ lt.html_lang }}">
+  {% if loop.first %}<h1 data-autofocus tabindex="-1">{{ lt.maintenance.heading }}</h1>{% else %}<h2>{{ lt.maintenance.heading }}</h2>{% endif %}
+  <p>{{ lt.maintenance.body }}</p>
+</section>
+{% endfor %}
+<p><a class="button" href="/status">{{ t.maintenance.status_link }}</a></p>

@@ -1,9 +1,14 @@
-# Initial values from PROJECT_SPEC.md section 3 (loaded from P2 on).
+# Guard harness limits (PROJECT_SPEC.md section 3), loaded by
+# app/guard/limits.py. Every value can be overridden by an environment
+# variable PHENI_LIMIT_<SECTION>_<KEY>, e.g. PHENI_LIMIT_INPUT_MAX_MESSAGE_CHARS=600.
 rate:
   per_session_seconds_between_messages: 3
+  # Used by the per-IP-hash layer (P2 step 2, not wired yet).
   sessions_per_ip_hash_per_day: 20
 input:
   max_message_chars: 800
+  # More lines than this in one message is treated as an over-long paste.
+  max_message_lines: 60
 session_budget:
   max_turns: 20
   max_tokens: 8000
@@ -11,8 +16,18 @@ session_budget:
 concurrency:
   llm_parallel: 2
   queue_size: 10
+  # A queued request that waits longer than this gets the busy page.
+  queue_wait_seconds: 60
 circuit_breaker:
   p95_latency_seconds: 30
   consecutive_failures: 3
+  # Latency samples kept (rolling) and needed before p95 is judged.
+  latency_window: 20
+  latency_min_samples: 5
+  # Open -> half-open probe after this long.
+  cooldown_seconds: 60
 off_topic:
   max_strikes: 3
+control:
+  # control.json in PHENI_DATA_DIR is re-read at most this often.
+  reread_seconds: 5

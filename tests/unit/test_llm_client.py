@@ -80,6 +80,17 @@ def test_success_parses_and_validates():
     assert result.attempts == 1 and sleeps == []
 
 
+def test_usage_tokens_reported_when_server_sends_usage():
+    body = {**completion(GOOD), "usage": {"prompt_tokens": 90, "total_tokens": 120}}
+    result, _ = run(FakeServer(httpx.Response(200, json=body)))
+    assert result.ok and result.usage_tokens == 120
+    result, _ = run(FakeServer(ok(GOOD)))
+    assert result.usage_tokens is None
+    bad = {**completion(GOOD), "usage": {"total_tokens": "lots"}}
+    result, _ = run(FakeServer(httpx.Response(200, json=bad)))
+    assert result.ok and result.usage_tokens is None
+
+
 def test_request_shape():
     server = FakeServer(ok(GOOD))
     settings = LLMSettings(base_url=BASE, model="qwen-test", api_key="sk-local")

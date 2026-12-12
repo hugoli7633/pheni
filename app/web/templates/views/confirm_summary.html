@@ -20,7 +20,7 @@
     <legend>{{ t.confirm.revise_legend }}</legend>
     {% if reply.revisions_left %}
     <label for="note">{{ t.confirm.revise_label }}</label>
-    <textarea id="note" name="note" rows="3" maxlength="{{ limits.max_input_chars }}" autocomplete="off" aria-describedby="revisions-left"></textarea>
+    <textarea id="note" name="note" rows="3" maxlength="{{ limits.max_input_chars }}" autocomplete="off" aria-describedby="revisions-left">{{ draft or '' }}</textarea>
     <p id="revisions-left" class="hint">{{ t.confirm.revisions_left | replace('{n}', reply.revisions_left|string) }}</p>
     <button type="submit" name="action" value="revise">{{ t.confirm.revise }}</button>
     {% include "_busy.html" %}
