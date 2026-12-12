@@ -1,8 +1,328 @@
 # 交接手册（给下一任代表）
 
-P4 撰写。占位。
+本手册写给接替你的「劳动者过半数代表」。你不需要懂编程也能完成日常运转；
+需要改代码的部分由 agent / Claude Code 完成，你只做审核。
 
-要点（先记下来）：
+---
 
-- 私钥离线保管，交接时当面移交或重新生成密钥对并更换服务器上的公钥。
-- 所有改动走 PR + CI + 代表人工审核；`tests/privacy/` 的修改需单独 PR 并写明理由。
+## 1. 这个系统是什么
+
+フェニ酱是一个「意见收集助理」：社员匿名访问网页，和一个有明确任务的 AI 对话，
+把意见经过追问、分类、脱敏、本人确认后，保存为一条加密摘要，并得到一个随机票号。
+它不是通用聊天机器人：不做判断、不做承诺、不代表任何人发言；离题的使用会被礼貌拒绝。
+
+你的日常工具是一个命令行程序 `pheni`，运行在你自己的电脑上（不在服务器上），
+用来解密、汇总、更新票号状态和生成每月公开报告。
+
+### 隐私承诺（PROJECT_SPEC 第 1 节，不可削弱）
+
+以下约束已写成自动化测试（`tests/privacy/`），CI 中强制执行。任何 PR，包括 agent
+自动生成的，都不能削弱它们：
+
+1. **不记录身份。**不要求登录。不记录姓名和邮箱。IP 只在内存中做限流，用每日轮换
+   盐值哈希后保存，不写盘、不写日志。
+2. **不持久化原始对话。**对话只存在于进程内存或 tmpfs 中，会话结束或超时后立即销毁。
+3. **日志中不出现对话内容。**应用日志只记录事件类型、耗时、错误码。反向代理（Caddy）
+   关闭 access log，或关闭其中的 IP 和请求体字段。
+4. **只保存经本人确认的脱敏摘要。**用 age 公钥加密后再落盘或上传。服务器上只放公钥，
+   私钥离线保管，因此服务器即使被攻破也解不开数据。
+5. **外部 AI 只接触脱敏汇总。**比如 Claude，且只在代表本人的离线工具链中使用，
+   聊天服务本身不调用任何外部 AI。
+6. **可核实。**代码、提示词、规则全部公开在 GitHub。页面上显示当前部署的 commit hash。
+
+---
+
+## 2. 交接清单（上任 → 你）
+
+上任代表移交时，逐项确认：
+
+### 2.1 age 私钥（最重要）
+
+服务器上只有公钥（`PHENI_AGE_RECIPIENTS=age1...`，在 `~/.config/pheni/pheni.env`），
+私钥离线保管（密码管理器 / 纸张 / 加密 U 盘），文件权限 0600。两种移交方式：
+
+- **方式 A：当面移交私钥。**私钥文件只在你自己的电脑上使用，永远不要放上服务器
+  （wrapper 脚本会拒绝含有 `AGE-SECRET-KEY` 的 env 文件启动）。
+- **方式 B：重新生成密钥对并替换服务器上的公钥。**在 `~/.config/pheni/pheni.env`
+  中更新 `PHENI_AGE_RECIPIENTS` 为新公钥（可以新旧公钥并存，逗号分隔），然后重启
+  服务。注意：旧公钥加密的历史 `.age` 文件用新私钥解不开，反之亦然。
+
+验证服务器上没有泄漏私钥（见 `deploy/macos/checklist.md` §3）：
+
+```sh
+grep -ri 'AGE-SECRET-KEY' ~/.config/pheni/ || echo "clean"
+```
+
+本地开发用的临时密钥对可以用 `scripts/dev_keygen.py` 生成，但**不要**用于真实数据：
+
+```sh
+eval "$(uv run python scripts/dev_keygen.py)"
+```
+
+### 2.2 GitHub 仓库权限
+
+仓库：`hugoli7633/pheni`。你需要被加为 collaborator（至少能审核和合并 PR，
+最好有 push 权限）。CI 在 PR 上跑隐私测试和单元测试；发布门槛是
+`PHENI_PRIVACY_STRICT=1 uv run pytest tests/privacy` 全绿。
+
+### 2.3 Mac mini 和 Tailscale 账号
+
+- **Mac mini**（家里的服务器，PROJECT_SPEC §9）：需要登录密码 / SSH 访问。
+  上面跑着两个 per-user LaunchAgent（`com.pheni.app` 和 `com.pheni.caddy`）、
+  一个本地 LLM 运行时（Ollama / llama.cpp / MLX，原生运行，不受 launchd 管理），
+  以及 rclone 同步（在你自己的电脑上配置）。
+- **Tailscale 账号**：需要被加入 tailnet（或拿到账号），Funnel 需要在
+  admin console → Settings → Funnel 中开启。公开 URL 形如
+  `https://<machine>.<tailnet>.ts.net`，用 `tailscale funnel status` 查看。
+
+---
+
+## 3. 日常运转（每月）
+
+以下命令都在**你自己的电脑**上运行（不在 Mac mini 上），除非另有说明。
+在仓库目录中，用 `uv run pheni ...` 或直接使用已安装的 `pheni`。
+
+### 第 1 步：解密
+
+服务器只写加密文件到 `{$PHENI_DATA_DIR}/outbox/*.age`。先用你自己配置的 rclone
+把密文同步到本地（`pheni decrypt` 不会调用 rclone）：
+
+```sh
+# 1. 同步（你自己的 rclone 配置，示例）：
+rclone sync gdrive:pheni-outbox ./inbox
+
+# 2. 私钥文件必须 0600，否则命令拒绝执行：
+chmod 600 ~/.config/pheni/age-identity.key
+
+# 3. 解密到一个全新的私有临时目录（结束时打印路径）：
+uv run pheni decrypt --in ./inbox --identity ~/.config/pheni/age-identity.key
+#    或自己指定输出目录（必须不存在或为空）：
+uv run pheni decrypt --in ./inbox --identity ~/.config/pheni/age-identity.key --out ./decrypted
+```
+
+输出 `submissions.jsonl`（每条已确认摘要一行）和 `summary.txt`（按种类/分类/语言/
+降级方式的计数），都是 0600 权限，放在 0700 权限的目录里。**用完删除输出目录**——
+里面有明文摘要。退出码：0 全部成功，1 至少一个文件失败，2 用法错误。
+
+### 第 2 步：汇总（本地 LLM 聚类）
+
+```sh
+uv run pheni summarize --in ./decrypted                 # -> ./decrypted/summary_report.md
+# 反馈类 / 中文 / 指定输出：
+uv run pheni summarize --in ./decrypted --kind feedback --lang zh --out ./report.md
+```
+
+读取第 1 步的 `submissions.jsonl`，用**本地** LLM（与聊天服务相同的
+`PHENI_LLM_BASE_URL` / `PHENI_LLM_MODEL` / `PHENI_LLM_API_KEY` 配置，绝不调用
+托管 AI）把相近意见合并成主题。LLM 不可用或返回非法 JSON 时报告会降级：
+该分类只列出不生成主题，标注 `(LLM unavailable: themes not generated)`。
+降级提交（社员手写、未经 LLM 脱敏）会在报告中标出，优先审阅它们。
+`--out` 默认 `<in>/summary_report.md`，已存在则不覆盖。
+
+### 第 3 步：起草（draft）
+
+`pheni draft`：把汇总交给外部 AI（Claude）起草议题或意见书。**接入方式仍待定**
+（API 按量付费还是手动粘贴，见 PROJECT_SPEC §12）——目前 CLI 中还没有 `draft`
+子命令，可先手动把 `summary_report.md` 粘贴给 Claude 起草，人工审核。
+（README 提到 `draft` 之后会沿用 `pheni` 的子命令结构。）
+
+### 第 4 步：更新票号状态
+
+```sh
+# 数据库位置：--data-dir，否则 $PHENI_DATA_DIR，否则 ./data（tickets.sqlite3）。
+uv run pheni ticket stats                            # 各状态的计数
+uv run pheni ticket get ABCD-EFGH-JKMN               # 打印状态码 + 日/中标签
+uv run pheni ticket set ABCD-EFGH-JKMN closed        # 更新状态
+uv run pheni ticket set ABCD-EFGH-JKMN 会社に提出済み  # 日/中状态标签是别名
+```
+
+状态取值：`received`（受理）、`discussing`（讨论中）、`submitted_to_company`
+（已提交公司）、`answered`（已有回复）、`closed`（关闭）。票号大小写、连字符、
+全角均可识别。数据库缺失时报错（退出码 2），不会建空库。
+
+### 第 5 步：发布每月公开报告
+
+```sh
+uv run pheni publish --month 2026-05                        # -> ./publish-2026-05.md
+uv run pheni publish --month 2026-05 --topics ./topics.yaml --commit abc1234
+```
+
+生成面向全体社员的 Markdown 报告（日文段用 `config/publish_template_ja.md`，
+中文段用 `config/publish_template_zh.md`）。报告全部公开，所以绝不含票号、票号哈希、
+摘要正文或比月份更细的日期；1–2 件的计数显示为「3 件未満 / 少于 3 件」。
+`--topics` 是你手写的 YAML（`{title_ja, title_zh, status, note_ja, note_zh}`）；
+`--commit` 填当前部署的 commit hash，不填则省略。`--out` 默认 `publish-YYYY-MM.md`，
+已存在则不覆盖。生成后由你发布给社员。
+
+---
+
+## 4. 运维（在 Mac mini 上）
+
+### 4.1 安装 / 卸载
+
+先创建 env 文件（wrapper 没有它会拒绝启动；必须 `chmod 600`，且不能含
+`AGE-SECRET-KEY`）：
+
+```sh
+mkdir -p ~/.config/pheni
+cat > ~/.config/pheni/pheni.env <<'EOF'
+PHENI_AGE_RECIPIENTS=age1...            # 代表的 age 公钥
+PHENI_DATA_DIR=$HOME/.local/share/pheni
+PHENI_CADDY_ROOT=<repo>/deploy/caddy
+PHENI_LLM_BASE_URL=http://127.0.0.1:11434/v1
+PHENI_LLM_MODEL=qwen2.5:7b-instruct
+PHENI_COMMIT_SHA=                       # = 部署 commit 的 git rev-parse HEAD
+EOF
+chmod 600 ~/.config/pheni/pheni.env
+```
+
+然后：
+
+```sh
+deploy/macos/install.sh --dry-run       # 预览，不改动 $HOME
+deploy/macos/install.sh                 # 渲染 plist、建数据目录（0700）、launchctl bootstrap
+                                   # 幂等，可重复运行；全程不用 sudo
+```
+
+卸载（数据目录刻意保留）：
+
+```sh
+deploy/macos/uninstall.sh               # bootout + 删除 plist；数据目录保留
+```
+
+Funnel 不受卸载影响，单独关闭：`tailscale funnel off`（语法随版本变化，
+以 `tailscale funnel --help` 为准，见 `deploy/macos/funnel.md`）。
+
+### 4.2 维护模式（Caddy 层）
+
+维护页由 Caddy 直接提供（503，静态页面），**应用进程挂掉时也能显示**。
+触发条件：flag 文件存在，或应用返回 502/503/504。
+
+```sh
+# 进入维护模式（flag 文件内容被忽略）：
+mkdir -p "${PHENI_DATA_DIR:-/srv/pheni/data}"
+touch "${PHENI_DATA_DIR:-/srv/pheni/data}/maintenance.flag"
+
+# 退出维护模式：
+rm "${PHENI_DATA_DIR:-/srv/pheni/data}/maintenance.flag"
+```
+
+不需要重启 Caddy：每个请求都检查该 flag。预计恢复时间和替代联系方式写在
+`deploy/caddy/maintenance_info.html` 的两个 `.placeholder` 块里，改完即生效。
+
+### 4.3 公告
+
+编辑 `config/announcements.yaml`（内容、级别 info/warning/critical、起止时间
+ISO 8601 带时区、`text_ja` / `text_zh`）。应用加载它的文件变化后最多 10 秒
+自动重读，首页顶部显示横幅；列表为空则无横幅。
+
+### 4.4 防护开关（control CLI）
+
+全局开关存在 `PHENI_DATA_DIR/control.json`，应用最多每 5 秒重读一次；
+文件缺失或格式错误都视为正常模式（fail safe）。用 CLI 原子修改：
+
+```sh
+uv run python -m app.guard.control show
+uv run python -m app.guard.control set maintenance on
+uv run python -m app.guard.control set read_only off          # 只读：只能查票号
+uv run python -m app.guard.control set pause_new_sessions on  # 暂停新会话
+uv run python -m app.guard.control reset                      # 全部关闭（正常模式）
+```
+
+`--data-dir` 可覆盖 `PHENI_DATA_DIR`（默认 `data`）。限流、预算等数值在
+`config/limits.yaml`，每项都可用环境变量 `PHENI_LIMIT_<SECTION>_<KEY>` 覆盖。
+
+### 4.5 查看状态
+
+```sh
+launchctl print gui/$(id -u)/com.pheni.app   | grep -E 'state|pid'
+launchctl print gui/$(id -u)/com.pheni.caddy | grep -E 'state|pid'
+curl -fsS http://127.0.0.1:8088/healthz     # {"status":"ok",...}
+```
+
+应用还提供 `GET /status` 页面（ok / busy / degraded / maintenance + commit hash）。
+页脚显示的 commit hash 必须等于部署 commit（env 文件中的 `PHENI_COMMIT_SHA`，
+Caddy 进程也要设同一个值，维护页页脚才会显示）。
+
+### 4.6 重启单个服务
+
+```sh
+launchctl kickstart -k gui/$(id -u)/com.pheni.app
+launchctl kickstart -k gui/$(id -u)/com.pheni.caddy
+```
+
+两个 job 都不在时，重跑 `install.sh`（幂等）。
+
+### 4.7 日志
+
+`__DATA_DIR__/logs/` 下有 `app.log`、`app-error.log`、`caddy.log`。日志只含
+事件类型、耗时、错误码，不含对话内容和客户端 IP（隐私约束 3）。需要手工偶尔轮转。
+
+---
+
+## 5. 改代码的规矩
+
+- **所有改动走 PR + CI + 代表人工审核。**agent 不能直接部署，也不能直接合并。
+- **`tests/privacy/` 是受保护区域。**确需修改时，单独开 PR 并写明理由，由代表人工
+  审核。不要为了让测试通过而放宽、跳过（skip/xfail）或删除隐私测试。
+- **发布门槛**：`PHENI_PRIVACY_STRICT=1 uv run pytest tests/privacy` 全绿。
+  任何红意味着部署 commit 不具备发布资格。
+- 常规检查：`uv run ruff check .`、`uv run pytest tests/unit`、
+  `uv run pytest tests/privacy`。测试不访问网络。
+- 工程约定（CLAUDE.md）：对话流转由代码状态机决定，LLM 只在状态内完成有 JSON
+  schema 的子任务；用户输入一律作为数据包裹，不拼进系统指令；LLM 输出必须过
+  schema 校验；配置走环境变量和 `config/`；不用 macOS 专有 API；降级优先于宕机
+  （LLM 不可用时退化为静态表单）。
+
+---
+
+## 6. 出问题时
+
+以下内容全部来自仓库文档（`deploy/macos/checklist.md`、`deploy/macos/funnel.md`、
+`deploy/README.md`）。
+
+### 服务挂了 / 重启后不回来
+
+- **FileVault 的诚实权衡**（checklist §1）：per-user LaunchAgent（`gui/$UID`）只在
+  用户登录后启动。Apple Silicon 上开着 FileVault 时，断电后机器停在解锁屏幕等密码，
+  服务**不会**自动回来。两个选项，由代表决定：
+  - (a) 保留 FileVault，接受断电后手动解锁（推荐）。计划内重启用
+    `sudo fdesetup authrestart`，它只为一次启动保存解锁令牌。UPS 减少意外断电次数。
+  - (b) 关闭 FileVault 并启用自动登录。没人也能完全恢复，但静态盘保护变弱。
+- 重启后先登录，再检查状态（见 §4.5），然后才相信 Funnel URL。job 没有 pid 时用
+  `launchctl kickstart -k gui/$(id -u)/<label>` 只重启那一个。
+- 应用挂了（502/503/504）时 Caddy 自动接管，所有路径返回 503 维护页——社员看到的
+  不是裸报错。
+
+### 本地模型挂了
+
+- 熔断器：LLM 健康检查失败或 p95 > 30 秒、或连续 3 次失败，自动切降级模式
+  （只用静态表单收集，稍后再处理）。宁可退化成「静态表单 + 稍后处理」，也不宕机。
+- 检查 LLM 可达：`curl -fsS "$PHENI_LLM_BASE_URL/models"`，然后跑一次完整对话，
+  观察是否出现降级静态表单。
+- `pheni summarize` 在 LLM 不可用时也会降级出报告（分类列出但不生成主题）。
+- LLM 运行时（Ollama / llama.cpp / MLX）原生跑在宿主机上，**不受 launchd 管理**，
+  要自己确认它在运行；应用只靠 `PHENI_LLM_BASE_URL` 指向它。
+
+### 磁盘加密开机后要手动解锁
+
+见上一条「服务挂了」的 FileVault 权衡：断电重启后机器停在解锁屏幕，
+Funnel 公网 URL 会返回 Tailscale 错误（或无响应），直到有人解锁 Mac。
+解锁后按 §4.5 验证。
+
+### 其它
+
+- 维护页信息（预计恢复时间、联系方式）在 `deploy/caddy/maintenance_info.html`。
+- 检查 Caddy 配置：`caddy validate --config deploy/caddy/Caddyfile --adapter caddyfile`。
+- 若迁到 Cloudflare 之类会解密流量的代理：「第三方看不到内容」的承诺会被削弱，
+  必须如实写进 `docs/for-members.md`（见 `deploy/macos/funnel.md` 末尾）。
+- 访问码：全员共享、定期更换；更换周期和发放方式待定（PROJECT_SPEC §12）。
+
+---
+
+## 附：待补充
+
+- `pheni draft` 的接入方式（API vs 手动粘贴）。
+- Mac mini 的内存和芯片 → 本地模型规模（需实测，PROJECT_SPEC §12）。
+- 访问码的更换周期和发放方式。
+- 对话语言最终定为中文 / 日文 / 双语（目前日中双语可用，默认 `PHENI_LANG=ja`）。
