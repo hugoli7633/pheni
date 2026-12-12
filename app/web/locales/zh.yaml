@@ -119,5 +119,5 @@ errors:
   WEB_INTERNAL: 出现了问题。请稍等片刻后重试。
 
 footer:
-  commit: 公开源代码的提交
+  commit: 当前版本
   source_note: 本页面的代码和提示词全部公开。

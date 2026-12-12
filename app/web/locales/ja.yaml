@@ -121,5 +121,5 @@ errors:
   WEB_INTERNAL: 問題が発生しました。少し待ってからやり直してください。
 
 footer:
-  commit: 公開ソースのコミット
+  commit: 現在のバージョン
   source_note: このページのコードとプロンプトはすべて公開されています。
