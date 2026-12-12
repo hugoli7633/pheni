@@ -1,0 +1,34 @@
+"""``pheni`` entry point: dispatch to representative-side subcommands.
+
+Currently only ``ticket`` (PROJECT_SPEC.md §7). ``decrypt``, ``summarize``,
+``draft`` and ``publish`` will each get their own module under ``cli/`` and
+register a subparser in :func:`_build_parser` the same way ``ticket`` does.
+Exit codes: 0 ok, 2 usage/data error (argparse's own error code is 2 too).
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections.abc import Sequence
+
+from cli import ticket
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="pheni",
+        description="Representative's offline tools for フェニ酱 (PROJECT_SPEC §7).",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    ticket.register(subparsers)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
