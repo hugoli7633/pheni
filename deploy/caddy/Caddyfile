@@ -1,0 +1,24 @@
+# Reverse proxy for フェニ酱 (privacy constraint 3).
+#
+# There is deliberately NO `log` directive: Caddy writes no access log unless
+# one is configured. tests/privacy/test_repo_hygiene.py keeps it that way.
+# TLS terminates on this machine (Tailscale Funnel -> Caddy -> app).
+
+{
+	admin off
+}
+
+:8080 {
+	encode gzip
+
+	reverse_proxy 127.0.0.1:8000 {
+		# Upstream down -> static maintenance page (handled below).
+		fail_duration 10s
+	}
+
+	handle_errors 502 503 504 {
+		root * {$PHENI_CADDY_ROOT:/srv/pheni/deploy/caddy}
+		rewrite * /maintenance.html
+		file_server
+	}
+}

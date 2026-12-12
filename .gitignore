@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Secrets and keys: never commit. The server holds only the age *public* key.
+.env
+.env.*
+!.env.example
+*.key
+*.age-key
+age-identity*.txt
+
+# Runtime data (ciphertext queue, ticket index) lives outside the repo.
+data/
+*.sqlite
+*.sqlite3
+*.db

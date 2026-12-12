@@ -1,0 +1,6 @@
+# Banner announcements (PROJECT_SPEC.md section 5, loaded from P2 on).
+# - text: "..."
+#   level: info | warning
+#   start: 2026-12-01T00:00:00+09:00
+#   end:   2026-12-31T23:59:59+09:00
+announcements: []
