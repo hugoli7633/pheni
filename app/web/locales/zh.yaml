@@ -134,6 +134,7 @@ errors:
   GUARD_MAINTENANCE: 系统正在维护中。
   GUARD_READ_ONLY: 目前只能查询受理编号的进度，意见受理暂停中。
   GUARD_PAUSED: 目前暂停受理新的请求，请稍后再来。
+  GUARD_RATE_IP: 今天的受理次数已达上限，请明天再来。
   GUARD_ACCESS_DENIED: 访问码不正确。请再确认一下收到的访问码。
   GUARD_ACCESS_THROTTLED: 当前访问较多。请等待约 1 分钟后再试。
   GUARD_ACCESS_UNAVAILABLE: 暂时无法验证访问码。请稍后再试。
@@ -145,6 +146,11 @@ busy:
   draft_label: 未发送的内容
   draft_hint: 如有需要请先复制。关闭本页面后内容会消失。
   retry: 返回
+
+daily_limit:
+  heading: 今天的受理次数已达上限
+  body: 从同一网络今天能开始的受理次数已达上限，请明天再来。用受理编号查询进度仍然可以使用。如果很多人从同一个公司网络访问，也可能出现这种情况，届时请告诉代表。
+  home: 返回首页
 
 maintenance:
   heading: 系统正在维护中

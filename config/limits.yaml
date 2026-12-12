@@ -3,7 +3,10 @@
 # variable PHENI_LIMIT_<SECTION>_<KEY>, e.g. PHENI_LIMIT_INPUT_MAX_MESSAGE_CHARS=600.
 rate:
   per_session_seconds_between_messages: 3
-  # Used by the per-IP-hash layer (P2 step 2, not wired yet).
+  # New opinion / feedback sessions per client-address hash per UTC day
+  # (status lookups are not counted). Members behind one shared company IP
+  # share this number: raise it here or with
+  # PHENI_LIMIT_RATE_SESSIONS_PER_IP_HASH_PER_DAY. 0 disables it.
   sessions_per_ip_hash_per_day: 20
 input:
   max_message_chars: 800
@@ -43,6 +46,9 @@ access_code:
   # members together. Beyond this every attempt is refused until the minute
   # clears. 0 disables the limit.
   max_failures_per_minute: 30
+  # The same, per client-address hash: one person typing wrong codes is
+  # throttled on their own without blocking everyone else.
+  max_failures_per_ip_per_minute: 10
   # access_code.json in PHENI_DATA_DIR is checked for changes at most this often.
   reread_seconds: 5
   # Default grace period of `python -m app.guard.access_code set`: the

@@ -77,6 +77,8 @@ MAX_FILE_BYTES = 8192
 MIN_CODE_CHARS = 8  # after normalisation
 MAX_CODE_CHARS = 128  # longer input is rejected without hashing
 DEFAULT_GRACE_HOURS = 24.0
+# Per-IP-hash attempt windows kept before stale ones are pruned.
+_MAX_IP_WINDOWS = 10_000
 
 # scrypt: 16 MiB, ~50 ms per hash. Stored per entry so it can be raised later.
 SCRYPT_N = 2**14
@@ -382,11 +384,17 @@ class AccessCodeLayer:
     * everything else: only for a session cookie the store marks as
       admitted; otherwise the access page.
 
-    Wrong codes are counted in one global sliding window (memory only): more
-    than ``max_failures_per_minute`` failed or in-flight attempts and every
-    attempt is refused without checking, until the window clears. There is
-    no per-member counter because nothing identifies a member before
-    admission (the IP-hash slot is a separate, pending decision).
+    Wrong codes are counted in sliding one-minute windows (memory only):
+
+    * per client-address hash (``ctx.client_hash``, see
+      :mod:`app.guard.ip_rate`): more than ``max_failures_per_ip_per_minute``
+      failed or in-flight attempts from one hash and further attempts from
+      that hash are refused without checking. One person typing wrong codes
+      no longer blocks everyone. The windows are keyed by the hash only and
+      are cleared when the daily salt rotates.
+    * globally, as a higher backstop (``max_failures_per_minute``) against
+      guesses spread over many addresses, and for requests without a usable
+      client address.
     """
 
     name = "access_code"
@@ -397,26 +405,53 @@ class AccessCodeLayer:
         *,
         is_admitted: Callable[[str], bool],
         max_failures_per_minute: int = 30,
+        max_failures_per_ip_per_minute: int = 10,
+        ip_day: Callable[[], Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.source = source
         self.is_admitted = is_admitted
         self.max_failures_per_minute = max_failures_per_minute
+        self.max_failures_per_ip_per_minute = max_failures_per_ip_per_minute
+        # The IP hasher's current salt day: windows are dropped when it changes.
+        self.ip_day = ip_day
         self.clock = clock
         self.wall_clock = wall_clock
         self._attempts: deque[float] = deque()
+        self._per_ip: dict[str, deque[float]] = {}
+        self._per_ip_day: Any = None
+
+    @staticmethod
+    def _prune_window(window: deque[float], now: float) -> None:
+        while window and now - window[0] >= 60.0:
+            window.popleft()
 
     def _prune(self, now: float) -> None:
-        while self._attempts and now - self._attempts[0] >= 60.0:
-            self._attempts.popleft()
+        self._prune_window(self._attempts, now)
+
+    def _ip_window(self, key: str | None, now: float) -> deque[float] | None:
+        if key is None or not self.max_failures_per_ip_per_minute:
+            return None
+        day = self.ip_day() if self.ip_day is not None else None
+        if day != self._per_ip_day:
+            self._per_ip.clear()  # new salt: yesterday's hashes mean nothing
+            self._per_ip_day = day
+        if len(self._per_ip) > _MAX_IP_WINDOWS:
+            for k in list(self._per_ip):
+                self._prune_window(self._per_ip[k], now)
+                if not self._per_ip[k]:
+                    del self._per_ip[k]
+        window = self._per_ip.setdefault(key, deque())
+        self._prune_window(window, now)
+        return window
 
     async def check(self, ctx: Any) -> GuardDecision | None:
         action = ctx.action
         if action in ("lang", "abandon"):
             return None
         if action == "access":
-            return await self._verify(ctx.value("code"))
+            return await self._verify(ctx.value("code"), getattr(ctx, "client_hash", None))
         sid = getattr(ctx, "cookie_sid", None)
         if sid and self.is_admitted(sid):
             return None
@@ -424,18 +459,25 @@ class AccessCodeLayer:
             "GUARD_ACCESS_REQUIRED", 200 if action == "view" else 403, view="access_code"
         )
 
-    async def _verify(self, code: str) -> GuardDecision | None:
+    async def _verify(self, code: str, client_hash: str | None = None) -> GuardDecision | None:
         config = self.source.config()
         if config is None:
             log_event(logger, "guard.access_denied", error_code="GUARD_ACCESS_UNAVAILABLE")
             return _reject("GUARD_ACCESS_UNAVAILABLE", 503, view="access_code")
         now = self.clock()
         self._prune(now)
+        window = self._ip_window(client_hash, now)
+        if window is not None and len(window) >= self.max_failures_per_ip_per_minute:
+            log_event(logger, "guard.access_throttled_ip", error_code="GUARD_ACCESS_THROTTLED")
+            return _reject("GUARD_ACCESS_THROTTLED", 429, view="access_code")
         limit = self.max_failures_per_minute
         if limit and len(self._attempts) >= limit:
             log_event(logger, "guard.access_throttled", error_code="GUARD_ACCESS_THROTTLED")
             return _reject("GUARD_ACCESS_THROTTLED", 429, view="access_code")
-        self._attempts.append(now)  # counted while in flight; removed on success
+        # Counted while in flight; removed again on success.
+        self._attempts.append(now)
+        if window is not None:
+            window.append(now)
         started = time.perf_counter()
         ok = False
         if code and len(code) <= MAX_CODE_CHARS:
@@ -444,6 +486,9 @@ class AccessCodeLayer:
         if ok:
             with contextlib.suppress(ValueError):  # already pruned
                 self._attempts.remove(now)
+            if window is not None:
+                with contextlib.suppress(ValueError):
+                    window.remove(now)
             log_event(logger, "guard.access_granted", duration_ms=duration_ms)
             return None
         log_event(

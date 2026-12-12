@@ -13,6 +13,7 @@ import uvicorn
 
 from app.config import load_settings
 from app.guard import AccessCodeConfigError, LimitsConfigError, build_guard
+from app.guard.ip_rate import TrustedProxyConfigError
 from app.logs import configure_logging
 from app.storage.submit_hook import StorageConfigError
 from app.web.main import create_app
@@ -30,7 +31,12 @@ def main() -> None:
         # members' access code from access_code.json (fails fast without one
         # unless PHENI_DEV_FAKE_STORAGE=1).
         app = create_app(settings, guard=build_guard(settings))
-    except (StorageConfigError, LimitsConfigError, AccessCodeConfigError) as e:
+    except (
+        StorageConfigError,
+        LimitsConfigError,
+        AccessCodeConfigError,
+        TrustedProxyConfigError,
+    ) as e:
         sys.exit(f"pheni: {e}")
     uvicorn.run(
         app,
@@ -38,6 +44,9 @@ def main() -> None:
         port=int(os.environ.get("PHENI_PORT", "8000")),
         access_log=False,
         log_config=None,
+        # The guard reads X-Forwarded-For itself, from trusted proxies only
+        # (app.guard.ip_rate); uvicorn must not rewrite the peer address.
+        proxy_headers=False,
         server_header=False,
         date_header=False,
     )

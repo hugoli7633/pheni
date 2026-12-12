@@ -5,7 +5,9 @@ Each request passes the layers in this order; the first rejection wins::
     0. ControlLayer          global switches (maintenance / read-only / pause)
     1. AccessCodeLayer       shared member code (app.guard.access_code); only
                              when a code source is configured
-    2. [slot] IP-hash rate   P2 step 2 — not in this PR (owner decision pending)
+    2. IpSessionQuotaLayer   new opinion / feedback sessions per client-address
+                             hash per day (app.guard.ip_rate); only when a
+                             client-address resolver is configured
     3. SessionRateLayer      token bucket: 1 message / 3 s per session
     4. InputLayer            length, line count, binary / control characters
     5. BudgetLayer           counts turns (exhaustion degrades, never rejects)
@@ -30,6 +32,7 @@ logs carry only event names and error codes.
 from __future__ import annotations
 
 import logging
+import os
 import time
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
@@ -49,6 +52,12 @@ from app.guard.breaker import BreakerState, CircuitBreaker
 from app.guard.budget import SessionBudget, current_budget
 from app.guard.concurrency import LLMGate, Ticket
 from app.guard.control import ControlFlags, ControlSource, StaticControl
+from app.guard.ip_hash import DailyIpSessionQuota, DailySaltIpHasher
+from app.guard.ip_rate import (
+    ENV_TRUSTED_PROXIES,
+    ClientAddressResolver,
+    IpSessionQuotaLayer,
+)
 from app.guard.limits import GuardLimits, load_limits
 from app.guard.llm import GuardedLLM
 from app.guard.offtopic import is_off_topic
@@ -96,6 +105,9 @@ class GuardContext:
     # The session cookie as sent, for every action (``sid`` is only set for
     # actions that belong to a session). Used by the access-code layer.
     cookie_sid: str | None = None
+    # HMAC of the client address with the daily salt (app.guard.ip_hash), or
+    # None. The address itself never enters the context.
+    client_hash: str | None = None
     state: GuardSessionState | None = None
     ticket: Ticket | None = None
     notice_code: str | None = None
@@ -309,13 +321,16 @@ def default_layers(chain: GuardChain) -> list[Layer]:
                 chain.access,
                 is_admitted=chain.is_admitted,
                 max_failures_per_minute=lim.access_code.max_failures_per_minute,
+                max_failures_per_ip_per_minute=lim.access_code.max_failures_per_ip_per_minute,
+                ip_day=(lambda: chain.ip_hasher.day) if chain.client_ip is not None else None,
                 clock=chain.clock,
             )
         )
+    if chain.ip_quota is not None:
+        # SLOT 2 — per-IP-hash daily session quota.
+        layers.append(IpSessionQuotaLayer(chain.ip_quota))
     return [
         *layers,
-        # SLOT 2 — per-IP-hash rate (P2 step 2): IpRateLayer(DailyIpSessionQuota(...))
-        #          goes here; it must hash the IP with app.guard.ip_hash only.
         SessionRateLayer(lim.rate.per_session_seconds_between_messages),
         InputLayer(lim.input.max_message_chars, lim.input.max_message_lines),
         BudgetLayer(),
@@ -335,8 +350,19 @@ class GuardChain:
         clock: Clock = time.monotonic,
         layers: Callable[[GuardChain], Sequence[Layer]] = default_layers,
         access: AccessCodeSource | StaticAccessCode | None = None,
+        client_ip: ClientAddressResolver | None = None,
+        ip_hasher: DailySaltIpHasher | None = None,
     ) -> None:
         self.limits = limits or GuardLimits()
+        # None: no client-address hashing, no per-IP quota (tests, P1).
+        self.client_ip = client_ip
+        self.ip_hasher = ip_hasher or DailySaltIpHasher()
+        per_day = self.limits.rate.sessions_per_ip_hash_per_day
+        self.ip_quota: DailyIpSessionQuota | None = (
+            DailyIpSessionQuota(self.ip_hasher, per_day)
+            if client_ip is not None and per_day > 0
+            else None
+        )
         # None: no access-code layer (tests, dev mode without a code).
         self.access = access
         self.control = control or StaticControl()
@@ -417,7 +443,20 @@ class GuardChain:
         form: Mapping[str, Any] = {}
         if request.method == "POST":
             form = await request.form()  # already parsed (and size-capped) by the web layer
-        return await self.check_parts(action, form, request.cookies.get(SESSION_COOKIE), request)
+        return await self.check_parts(
+            action,
+            form,
+            request.cookies.get(SESSION_COOKIE),
+            request,
+            client_hash=self._client_hash(request),
+        )
+
+    def _client_hash(self, request: Request) -> str | None:
+        """Hash of the client address; the address is dropped right here."""
+        if self.client_ip is None:
+            return None
+        key = self.client_ip.from_request(request)
+        return self.ip_hasher.hash_ip(key) if key is not None else None
 
     async def check_parts(
         self,
@@ -425,6 +464,8 @@ class GuardChain:
         form: Mapping[str, Any],
         sid: str | None,
         request: Request | None = None,
+        *,
+        client_hash: str | None = None,
     ) -> GuardDecision:
         now = self.clock()
         ctx = GuardContext(
@@ -435,6 +476,7 @@ class GuardChain:
             flags=self.control.flags(),
             sid=sid if action in _SESSION_ACTIONS else None,
             cookie_sid=sid,
+            client_hash=client_hash,
             flow_of=self._flow_of,
         )
         ctx.state = self._state_for(ctx.sid, now)
@@ -494,4 +536,17 @@ def build_guard(settings: Any, *, limits: GuardLimits | None = None) -> GuardCha
         control = ControlSource(storage.data_dir, reread_s=limits.control.reread_seconds)
     else:
         control = StaticControl()
-    return GuardChain(limits, control=control, access=build_access(settings, limits))
+    return GuardChain(
+        limits,
+        control=control,
+        access=build_access(settings, limits),
+        client_ip=build_client_ip(),
+    )
+
+
+def build_client_ip(env: Mapping[str, str] | None = None) -> ClientAddressResolver:
+    """Trusted proxies from PHENI_TRUSTED_PROXIES (comma-separated IPs / CIDRs),
+    default loopback: Caddy on the same machine (deploy/caddy/Caddyfile)."""
+    env = os.environ if env is None else env
+    spec = (env.get(ENV_TRUSTED_PROXIES) or "").strip()
+    return ClientAddressResolver(spec) if spec else ClientAddressResolver()
