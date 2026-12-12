@@ -1,0 +1,14 @@
+# CATEGORIZE state labels (PROJECT_SPEC.md section 4).
+categories:
+  - id: hours
+    label: 劳动时间
+  - id: pay
+    label: 待遇福利
+  - id: environment
+    label: 工作环境
+  - id: rules
+    label: 制度规则
+  - id: people
+    label: 人际
+  - id: other
+    label: 其他
