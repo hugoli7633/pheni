@@ -20,15 +20,6 @@ def test_rate_limiter_uses_hashed_ip_only():
 
 
 @pytest.mark.pending(
-    phase="P2",
-    constraint=2,
-    reason="degraded static form keeps input in memory only and wipes it like a session",
-)
-def test_degraded_form_no_persistence():
-    raise NotImplementedError
-
-
-@pytest.mark.pending(
     phase="P3",
     constraint=5,
     reason="CLI sends only decrypted anonymised summaries (never raw text) to external AI",
