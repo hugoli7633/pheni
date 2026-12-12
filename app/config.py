@@ -6,10 +6,13 @@ Static, non-secret tables (limits, categories, announcements) live in config/.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 _TRUE = {"1", "true", "yes", "on"}
+# Language tag for prompts/<lang>/ and category labels ("ja", "zh", "zh-TW"...).
+LANG_RE = re.compile(r"^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")
 
 
 def _get(env: Mapping[str, str], name: str, default: str) -> str:
@@ -51,6 +54,16 @@ class Settings:
     session_sweep_interval_s: float = 30.0
     commit_sha: str | None = None
     source_url: str | None = None
+    # Conversation language: selects prompts/<lang>/<state>.md (falling back
+    # to prompts/<state>.md, which is Japanese) and category labels.
+    lang: str = "ja"
+
+
+def _lang(env: Mapping[str, str]) -> str:
+    lang = _get(env, "PHENI_LANG", "ja")
+    if not LANG_RE.match(lang):
+        raise ValueError("PHENI_LANG must be a language tag such as 'ja' or 'zh'")
+    return lang
 
 
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
@@ -72,4 +85,5 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         session_sweep_interval_s=_float(env, "PHENI_SESSION_SWEEP_INTERVAL_S", 30.0),
         commit_sha=env.get("PHENI_COMMIT_SHA") or None,
         source_url=env.get("PHENI_SOURCE_URL") or None,
+        lang=_lang(env),
     )
