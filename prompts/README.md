@@ -18,8 +18,14 @@ The only template variable is `{{categories}}`, filled by code from config.
 
 ## Language
 
-The files here are Japanese (the default, `PHENI_LANG=ja`). For another
-language put translations in `prompts/<lang>/<state>.md` (e.g.
-`prompts/zh/clarify.md`) and set `PHENI_LANG`; missing files fall back to the
-ones in this directory. A leading `<!-- ... -->` comment is a note for readers
-and is stripped before the prompt is sent.
+The conversation is bilingual; the member picks Japanese or Simplified
+Chinese per session, and the anonymised summary is written in that language.
+
+- Japanese: the files in this directory.
+- Chinese: `zh/<state>.md`, equivalent to the Japanese ones. **Change both
+  languages together.**
+
+There is no fallback from one language to the other: a missing file fails
+startup. Each (language, state) prompt is read once and cached. A leading
+`<!-- ... -->` comment is a note for readers and is stripped before the
+prompt is sent.

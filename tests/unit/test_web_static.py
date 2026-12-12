@@ -6,7 +6,9 @@ import base64
 import hashlib
 import re
 
-from app.web.i18n import LOCALES_DIR, load_locale
+import pytest
+
+from app.web.i18n import LOCALES_DIR, load_locale, negotiate_lang
 from app.web.main import WEB_DIR
 
 HTMX_SRI = "sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LTtG6dMp+"
@@ -42,3 +44,85 @@ def test_locale_has_all_error_codes_and_falls_back_to_ja():
         assert code.value in t["errors"]
     assert (LOCALES_DIR / "ja.yaml").is_file()
     assert load_locale("zz") == t  # unknown language -> Japanese
+
+
+# ---------------------------------------------------------------- languages
+
+_PLACEHOLDER = re.compile(r"\{[a-z_]+\}")
+
+
+def _flatten(node, prefix=""):  # type: ignore[no-untyped-def]
+    """{dotted key: str} for every leaf; list items get their index."""
+    if isinstance(node, dict):
+        out = {}
+        for k, v in node.items():
+            out.update(_flatten(v, f"{prefix}{k}."))
+        return out
+    if isinstance(node, list):
+        out = {}
+        for i, v in enumerate(node):
+            out.update(_flatten(v, f"{prefix}{i}."))
+        return out
+    return {prefix.rstrip("."): node}
+
+
+def _raw(lang: str) -> dict:
+    import yaml
+
+    return yaml.safe_load((LOCALES_DIR / f"{lang}.yaml").read_text(encoding="utf-8"))
+
+
+def test_every_supported_language_has_a_locale_file():
+    from app.config import SUPPORTED_LANGS
+
+    for lang in SUPPORTED_LANGS:
+        assert (LOCALES_DIR / f"{lang}.yaml").is_file()
+    assert sorted(p.stem for p in LOCALES_DIR.glob("*.yaml")) == sorted(SUPPORTED_LANGS)
+
+
+def test_locale_files_have_exactly_the_same_keys_and_placeholders():
+    ja, zh = _flatten(_raw("ja")), _flatten(_raw("zh"))
+    assert set(ja) == set(zh), {
+        "missing_in_zh": sorted(set(ja) - set(zh)),
+        "extra_in_zh": sorted(set(zh) - set(ja)),
+    }
+    for key, text in ja.items():
+        assert isinstance(text, str) and isinstance(zh[key], str), key
+        assert text.strip() and zh[key].strip(), key
+        assert sorted(_PLACEHOLDER.findall(text)) == sorted(_PLACEHOLDER.findall(zh[key])), key
+
+
+def test_locales_identify_their_language():
+    ja, zh = load_locale("ja"), load_locale("zh")
+    assert (ja["html_lang"], ja["lang_name"]) == ("ja", "日本語")
+    assert (zh["html_lang"], zh["lang_name"]) == ("zh-Hans", "中文")
+    assert zh == _raw("zh")  # complete on its own, no Japanese fallback used
+    assert zh["start"]["heading"] != ja["start"]["heading"]
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        (None, "ja"),
+        ("", "ja"),
+        ("en-US,en;q=0.9", "ja"),
+        ("zh-CN,zh;q=0.9,en;q=0.8", "zh"),
+        ("zh-TW", "zh"),
+        ("ZH-hans", "zh"),
+        ("ja-JP,ja;q=0.9,zh;q=0.8", "ja"),
+        ("en;q=1, zh;q=0.5, ja;q=0.7", "ja"),
+        ("en, zh;q=0.4", "zh"),
+        ("zh;q=0, ja;q=0.1", "ja"),
+        ("zh;q=abc", "ja"),
+        ("zh;q=nan", "ja"),
+        ("*", "ja"),
+        ("zh," * 300, "ja"),  # absurdly long header: ignored
+    ],
+)
+def test_negotiate_lang(header, expected):
+    assert negotiate_lang(header, ("ja", "zh"), "ja") == expected
+
+
+def test_negotiate_lang_default_is_configurable():
+    assert negotiate_lang("en", ("ja", "zh"), "zh") == "zh"
+    assert negotiate_lang("ja", ("ja", "zh"), "zh") == "ja"

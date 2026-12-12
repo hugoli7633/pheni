@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from app.config import load_settings
+from app.config import SUPPORTED_LANGS, load_settings
 from app.task.categories import CategoryConfigError, load_categories
 from app.task.prompts import PROMPT_NAMES, PromptLoader, PromptNotFound
 from app.task.schemas import AnonymizeOutput, ClarifyOutput, categorize_schema
@@ -21,15 +21,70 @@ def test_default_prompts_exist_and_strip_reader_comment():
     assert "{{categories}}" in loader.load("categorize")
 
 
-def test_lang_override_and_fallback(tmp_path):
+def test_repo_has_every_prompt_in_every_language():
+    loader = PromptLoader()
+    loader.preload(SUPPORTED_LANGS)
+    for name in PROMPT_NAMES:
+        ja, zh = loader.load(name, "ja"), loader.load(name, "zh")
+        assert loader.path_for(name, "zh").parent.name == "zh"
+        for text in (ja, zh):
+            assert text and not text.startswith("<!--") and "JSON" in text
+        assert ja != zh
+    assert "{{categories}}" in loader.load("categorize", "zh")
+    # The summary is written in the member's language.
+    assert "日本語" in loader.load("anonymize", "ja")
+    assert "简体中文" in loader.load("anonymize", "zh")
+
+
+def test_anonymize_prompts_cover_personal_circumstances_in_both_languages():
+    # Presence of the rule only; prompt quality is evaluated separately.
+    loader = PromptLoader()
+    ja, zh = loader.load("anonymize", "ja"), loader.load("anonymize", "zh")
+    for needle in ("家庭の事情で", "月に数回", "健康状態", "役職名", "曜日"):
+        assert needle in ja
+    for needle in ("因为家庭原因", "一个月几次", "健康状况", "职务", "星期"):
+        assert needle in zh
+
+
+def test_per_language_lookup_without_cross_language_fallback(tmp_path):
     (tmp_path / "zh").mkdir()
     for name in PROMPT_NAMES:
         (tmp_path / f"{name}.md").write_text(f"<!-- note -->\nja {name}", encoding="utf-8")
     (tmp_path / "zh" / "clarify.md").write_text("zh clarify", encoding="utf-8")
-    zh = PromptLoader(tmp_path, lang="zh")
-    assert zh.load("clarify") == "zh clarify"
-    assert zh.load("anonymize") == "ja anonymize"  # falls back
-    assert PromptLoader(tmp_path, lang="ja").load("clarify") == "ja clarify"
+    loader = PromptLoader(tmp_path)
+    assert loader.load("clarify") == "ja clarify"  # default language
+    assert loader.load("clarify", "ja") == "ja clarify"
+    assert loader.load("clarify", "zh") == "zh clarify"
+    with pytest.raises(PromptNotFound):
+        loader.load("anonymize", "zh")  # never a Japanese prompt for a zh session
+    with pytest.raises(PromptNotFound):
+        loader.preload(["ja", "zh"])
+    assert PromptLoader(tmp_path, lang="zh").load("clarify") == "zh clarify"
+    # prompts/ja/<s>.md wins over prompts/<s>.md for Japanese.
+    (tmp_path / "ja").mkdir()
+    (tmp_path / "ja" / "clarify.md").write_text("ja dir clarify", encoding="utf-8")
+    assert PromptLoader(tmp_path).load("clarify") == "ja dir clarify"
+
+
+def test_prompts_are_read_once_per_language(tmp_path):
+    (tmp_path / "zh").mkdir()
+    for name in PROMPT_NAMES:
+        (tmp_path / f"{name}.md").write_text(f"ja {name}", encoding="utf-8")
+        (tmp_path / "zh" / f"{name}.md").write_text(f"zh {name}", encoding="utf-8")
+    loader = PromptLoader(tmp_path)
+    loader.preload(["ja", "zh"])
+    for name in PROMPT_NAMES:
+        (tmp_path / f"{name}.md").write_text("changed", encoding="utf-8")
+        (tmp_path / "zh" / f"{name}.md").unlink()
+    for name in PROMPT_NAMES:  # served from the cache, per language
+        assert loader.load(name, "ja") == f"ja {name}"
+        assert loader.load(name, "zh") == f"zh {name}"
+
+
+@pytest.mark.parametrize("lang", ["../etc", "ja/../..", "JA", "j"])
+def test_load_lang_must_be_a_tag(lang):
+    with pytest.raises(ValueError):
+        PromptLoader().load("clarify", lang)
 
 
 @pytest.mark.parametrize("lang", ["../etc", "ja/../..", "", "JA", "j"])
@@ -48,8 +103,9 @@ def test_unknown_or_missing_prompt(tmp_path):
 def test_settings_lang():
     assert load_settings({}).lang == "ja"
     assert load_settings({"PHENI_LANG": "zh"}).lang == "zh"
-    with pytest.raises(ValueError):
-        load_settings({"PHENI_LANG": "../x"})
+    for bad in ("../x", "en", "zh-TW"):
+        with pytest.raises(ValueError):
+            load_settings({"PHENI_LANG": bad})
 
 
 def test_categories_from_config():
@@ -57,7 +113,9 @@ def test_categories_from_config():
     assert ja.ids == ("hours", "pay", "environment", "rules", "people", "other")
     assert ja.label("people") == "人間関係"
     zh = load_categories(lang="zh")
-    assert zh.label("people") == "人际"  # default label when no translation
+    assert zh.ids == ja.ids
+    assert zh.label("people") == "人际关系"
+    assert load_categories(lang="en").label("people") == "人际"  # default label
 
 
 @pytest.mark.parametrize(

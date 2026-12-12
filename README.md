@@ -120,8 +120,13 @@ key; it refuses to start without a valid `PHENI_AGE_RECIPIENTS`.
   once the member picks an option. Every POST is checked for same-origin
   (`Sec-Fetch-Site` / `Origin`) and carries an HMAC CSRF token. Responses are
   `Cache-Control: no-store` with a strict CSP (`'self'` only).
-- All UI text is in `app/web/locales/ja.yaml`; add `zh.yaml` with the
-  translated keys and set `PHENI_LANG=zh`.
+- Bilingual (Japanese / Simplified Chinese): the member picks the language
+  on the start page (default from `Accept-Language`, else `PHENI_LANG`). The
+  choice lives in the in-memory session; before a session exists, pressing
+  the switch sets a `pheni_lang` cookie holding only `ja` or `zh`. UI text is
+  in `app/web/locales/{ja,zh}.yaml` (same keys, checked by a test), prompts in
+  `prompts/` (ja) and `prompts/zh/`. The saved summary is in the member's
+  language and the submission JSON records it as `lang`.
 - Guard (access code, rate limits, circuit breaker) plugs in at
   `app/web/guard_hook.py` (P2); P1 allows everything.
 

@@ -17,6 +17,12 @@ LLM, the session is marked ``degraded`` and parks in ANONYMIZE with a static
 form: the member writes the summary (and picks a category) themselves; the
 rest of the flow (CONFIRM, SUBMIT, END) is unchanged. It never raises.
 
+Language: each session has its own conversation language (``TaskState.lang``,
+"ja" or "zh"), picked by the member before the session starts. It selects the
+prompts (and so the language of the anonymised summary) and category labels,
+and travels with the confirmed :class:`Submission`. It is not identifying and
+is never persisted on its own.
+
 Raw conversation lives only in the session store (process memory). The
 per-session :class:`TaskState` is attached to the store's session, so every
 path that wipes a session (END, abandon, idle timeout, max age, shutdown)
@@ -26,7 +32,7 @@ wipes it too. The submit hook only ever sees a :class:`Submission`.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Literal
@@ -145,6 +151,7 @@ class Reply:
     state: State
     view: View
     flow: Flow | None = None
+    lang: str = "ja"  # conversation language of the session
     question: str | None = field(default=None, repr=False)
     summary: str | None = field(default=None, repr=False)
     category: str | None = None
@@ -163,6 +170,7 @@ class Reply:
 class TaskState:
     state: State = State.START
     flow: Flow | None = None
+    lang: str = "ja"
     clarify_count: int = 0
     revision_count: int = 0
     question: str | None = None
@@ -181,7 +189,7 @@ class TaskState:
         self.wiped = True
 
     def __repr__(self) -> str:
-        return f"TaskState(state={self.state}, degraded={self.degraded})"
+        return f"TaskState(state={self.state}, lang={self.lang}, degraded={self.degraded})"
 
 
 # ---------------------------------------------------------------- engine
@@ -193,6 +201,11 @@ class TaskEngine:
     Public API: :meth:`start`, :meth:`handle`, :meth:`view`, :meth:`end`.
     :meth:`handle` and :meth:`view` raise :class:`SessionNotFound` for an
     unknown, ended or expired session; nothing else escapes.
+
+    ``categories`` maps each supported conversation language to the category
+    table with that language's labels (a single table means: only the
+    prompt loader's default language). The default language is
+    ``prompts.lang``. Every language's prompts are loaded at construction.
     """
 
     def __init__(
@@ -201,30 +214,51 @@ class TaskEngine:
         *,
         llm: JsonLLM | None,
         prompts: PromptLoader,
-        categories: Categories,
+        categories: Categories | Mapping[str, Categories],
         submit_hook: SubmitHook,
         status_lookup: TicketStatusLookup | None = None,
         limits: TaskLimits | None = None,
     ) -> None:
         self._store = store
-        self._categories = categories
+        if isinstance(categories, Categories):
+            categories = {prompts.lang: categories}
+        self._categories: dict[str, Categories] = dict(categories)
+        if prompts.lang not in self._categories:
+            raise ValueError("no categories for the default language")
+        if len({c.ids for c in self._categories.values()}) != 1:
+            raise ValueError("category ids differ between languages")
+        self.default_lang = prompts.lang
+        self.languages: tuple[str, ...] = tuple(self._categories)
         self._submit_hook = submit_hook
         self._status_lookup = status_lookup
         self.limits = limits or TaskLimits()
-        prompts.preload()
-        self._handlers = Handlers(llm, prompts, categories) if llm is not None else None
+        prompts.preload(self.languages)
+        self._handlers: dict[str, Handlers] | None = (
+            {lang: Handlers(llm, prompts, cats, lang) for lang, cats in self._categories.items()}
+            if llm is not None
+            else None
+        )
 
     @property
     def categories(self) -> Categories:
-        return self._categories
+        """Category table of the default language."""
+        return self._categories[self.default_lang]
+
+    def categories_for(self, lang: str) -> Categories:
+        return self._categories.get(lang, self.categories)
+
+    def pick_lang(self, lang: str | None) -> str:
+        """``lang`` if it is a supported conversation language, else the default."""
+        return lang if lang in self._categories else self.default_lang
 
     # -- lifecycle
 
-    def start(self) -> tuple[str, Reply]:
+    def start(self, lang: str | None = None) -> tuple[str, Reply]:
+        st = TaskState(lang=self.pick_lang(lang))
         sid = self._store.create()
-        self._store.attach(sid, TaskState())
+        self._store.attach(sid, st)
         log_event(logger, "task.started")
-        return sid, self._reply(TaskState())
+        return sid, self._reply(st)
 
     def end(self, sid: str) -> None:
         if self._store.end(sid):
@@ -284,6 +318,7 @@ class TaskEngine:
             "state": st.state,
             "view": view,
             "flow": st.flow,
+            "lang": st.lang,
             "question": st.question if st.state == State.CLARIFY else None,
             "summary": st.summary if st.state in (State.CONFIRM, State.ANONYMIZE) else None,
             "category": st.category,
@@ -300,7 +335,7 @@ class TaskEngine:
 
     def _finish(self, sid: str, st: TaskState) -> Reply:
         self._move(st, State.END)
-        reply = Reply(state=State.END, view=View.ENDED, flow=st.flow, ended=True)
+        reply = Reply(state=State.END, view=View.ENDED, flow=st.flow, lang=st.lang, ended=True)
         self.end(sid)
         return reply
 
@@ -316,6 +351,11 @@ class TaskEngine:
 
     def _questions(self, sid: str) -> list[str]:
         return [m.text for m in self._store.messages(sid) if m.role == ROLE_ASSISTANT]
+
+    def _handlers_for(self, st: TaskState) -> Handlers | None:
+        if self._handlers is None:
+            return None
+        return self._handlers.get(st.lang) or self._handlers[self.default_lang]
 
     def _degrade(self, st: TaskState, code: str | None) -> Reply:
         st.degraded = True
@@ -381,12 +421,13 @@ class TaskEngine:
         if st.state == State.INTAKE:
             self._move(st, State.CLARIFY)
         if st.clarify_count < self.limits.max_clarify_questions:
-            if self._handlers is None:
+            handlers = self._handlers_for(st)
+            if handlers is None:
                 return self._degrade(st, None)
             clar, code = await self._call(
                 sid,
                 st,
-                self._handlers.clarify(
+                handlers.clarify(
                     self._member_turns(sid),
                     self._questions(sid),
                     self.limits.max_clarify_questions - st.clarify_count,
@@ -405,9 +446,10 @@ class TaskEngine:
 
     async def _categorize(self, sid: str, st: TaskState) -> Reply:
         self._move(st, State.CATEGORIZE)
-        if self._handlers is None:
+        handlers = self._handlers_for(st)
+        if handlers is None:
             return self._degrade(st, None)
-        cat, code = await self._call(sid, st, self._handlers.categorize(self._member_turns(sid)))
+        cat, code = await self._call(sid, st, handlers.categorize(self._member_turns(sid)))
         if cat is None:
             return self._degrade(st, code)
         st.category = cat.category
@@ -417,12 +459,13 @@ class TaskEngine:
         self, sid: str, st: TaskState, revision_request: str | None = None
     ) -> Reply:
         self._move(st, State.ANONYMIZE)
-        if self._handlers is None:
+        handlers = self._handlers_for(st)
+        if handlers is None:
             return self._degrade(st, None)
         anon, code = await self._call(
             sid,
             st,
-            self._handlers.anonymize(
+            handlers.anonymize(
                 self._member_turns(sid),
                 kind=(st.flow or Flow.OPINION).value,
                 previous_summary=st.summary if revision_request is not None else None,
@@ -440,7 +483,7 @@ class TaskEngine:
         if err:
             return self._reply(st, error=err)
         if st.flow == Flow.OPINION:
-            if event.category not in self._categories:
+            if event.category not in self.categories_for(st.lang):
                 return self._reply(st, error=ErrorCode.INVALID_CATEGORY)
             st.category = event.category
         st.summary = event.summary.strip()
@@ -478,6 +521,7 @@ class TaskEngine:
             summary=st.summary,
             category=st.category if st.flow == Flow.OPINION else None,
             degraded=st.degraded,
+            lang=st.lang,
         )
         try:
             ticket = await self._submit_hook.submit(submission)
@@ -492,7 +536,12 @@ class TaskEngine:
         flow = st.flow
         self._move(st, State.END)
         return Reply(
-            state=State.END, view=View.TICKET_ISSUED, flow=flow, ticket_id=ticket, ended=True
+            state=State.END,
+            view=View.TICKET_ISSUED,
+            flow=flow,
+            lang=st.lang,
+            ticket_id=ticket,
+            ended=True,
         )
 
     async def _on_ticket(self, sid: str, st: TaskState, event: TicketQuery) -> Reply:
@@ -510,6 +559,7 @@ class TaskEngine:
             state=State.END,
             view=View.STATUS_RESULT,
             flow=Flow.STATUS,
+            lang=st.lang,
             ticket_status=status,
             ended=True,
         )

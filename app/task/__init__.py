@@ -12,7 +12,7 @@ Public interface for the web layer::
 
 from __future__ import annotations
 
-from app.config import Settings
+from app.config import SUPPORTED_LANGS, Settings
 from app.task.categories import Categories, Category, load_categories
 from app.task.handlers import JsonLLM
 from app.task.machine import (
@@ -51,12 +51,12 @@ def build_engine(
     status_lookup: TicketStatusLookup | None = None,
     limits: TaskLimits | None = None,
 ) -> TaskEngine:
-    """Engine with prompts and categories for ``settings.lang`` from the repo."""
+    """Engine for every supported language; ``settings.lang`` is the default."""
     return TaskEngine(
         store,
         llm=llm,
         prompts=PromptLoader(lang=settings.lang),
-        categories=load_categories(lang=settings.lang),
+        categories={lang: load_categories(lang=lang) for lang in SUPPORTED_LANGS},
         submit_hook=submit_hook,
         status_lookup=status_lookup,
         limits=limits,

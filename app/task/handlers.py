@@ -42,13 +42,28 @@ class JsonLLM(Protocol):
 
 
 class Handlers:
-    def __init__(self, llm: JsonLLM, prompts: PromptLoader, categories: Categories) -> None:
+    """Handlers for one conversation language.
+
+    ``categories`` must carry that language's labels; prompts are taken from
+    ``prompts`` in ``lang`` (default: the loader's default language).
+    """
+
+    def __init__(
+        self,
+        llm: JsonLLM,
+        prompts: PromptLoader,
+        categories: Categories,
+        lang: str | None = None,
+    ) -> None:
         self._llm = llm
-        self._prompts = prompts
-        self._categories = categories
+        self.lang = lang or prompts.lang
+        self._clarify_prompt = prompts.load("clarify", self.lang)
+        self._anonymize_prompt = prompts.load("anonymize", self.lang)
         self._categorize_schema = categorize_schema(categories.ids)
         table = "\n".join(f"- {c.id}: {c.label}" for c in categories.items)
-        self._categorize_prompt = prompts.load("categorize").replace("{{categories}}", table)
+        self._categorize_prompt = prompts.load("categorize", self.lang).replace(
+            "{{categories}}", table
+        )
 
     async def _ask[T: BaseModel](
         self, system: str, member_text: str, context: dict[str, Any], schema: type[T], name: str
@@ -61,7 +76,7 @@ class Handlers:
     ) -> LLMResult[ClarifyOutput]:
         context = {"questions_already_asked": list(questions_asked), "follow_ups_left": remaining}
         return await self._ask(
-            self._prompts.load("clarify"),
+            self._clarify_prompt,
             TURN_SEPARATOR.join(member_turns),
             context,
             ClarifyOutput,
@@ -91,7 +106,7 @@ class Handlers:
         if revision_request is not None:
             context["revision_request"] = revision_request
         return await self._ask(
-            self._prompts.load("anonymize"),
+            self._anonymize_prompt,
             TURN_SEPARATOR.join(member_turns),
             context,
             AnonymizeOutput,

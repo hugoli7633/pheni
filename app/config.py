@@ -14,6 +14,9 @@ from pathlib import Path
 _TRUE = {"1", "true", "yes", "on"}
 # Language tag for prompts/<lang>/ and category labels ("ja", "zh", "zh-TW"...).
 LANG_RE = re.compile(r"^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")
+# Conversation languages a member can pick (UI text, prompts, category labels).
+# "zh" is Simplified Chinese.
+SUPPORTED_LANGS: tuple[str, ...] = ("ja", "zh")
 
 
 def _get(env: Mapping[str, str], name: str, default: str) -> str:
@@ -76,8 +79,9 @@ class Settings:
     session_sweep_interval_s: float = 30.0
     commit_sha: str | None = None
     source_url: str | None = None
-    # Conversation language: selects prompts/<lang>/<state>.md (falling back
-    # to prompts/<state>.md, which is Japanese) and category labels.
+    # Default conversation language, used when the member has not picked one
+    # and the browser's Accept-Language does not say ja or zh. Each session
+    # carries its own language (TaskState.lang).
     lang: str = "ja"
     # None = storage not configured (only when Settings is built in code, e.g.
     # tests): the app then uses the in-memory fake and shows the DEV banner.
@@ -89,8 +93,8 @@ class Settings:
 
 def _lang(env: Mapping[str, str]) -> str:
     lang = _get(env, "PHENI_LANG", "ja")
-    if not LANG_RE.match(lang):
-        raise ValueError("PHENI_LANG must be a language tag such as 'ja' or 'zh'")
+    if lang not in SUPPORTED_LANGS:
+        raise ValueError(f"PHENI_LANG must be one of {', '.join(SUPPORTED_LANGS)}")
     return lang
 
 

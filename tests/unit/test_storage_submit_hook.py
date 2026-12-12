@@ -49,12 +49,13 @@ def test_submit_writes_only_ciphertext_and_registers_ticket(tmp_path):
     assert SUMMARY.encode() not in data
     payload = json.loads(pyrage.decrypt(data, [ident]))
     assert payload == {
-        "schema": 1,
+        "schema": 2,
         "ticket": ticket,
         "kind": "opinion",
         "category": "hours",
         "summary": SUMMARY,
         "degraded": False,
+        "lang": "ja",
         "date": "2026-12-13",
     }
     assert "summary-marker" not in repr(hook)

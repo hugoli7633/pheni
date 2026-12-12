@@ -1,29 +1,35 @@
 # CATEGORIZE state labels (PROJECT_SPEC.md section 4).
 # Loaded by app/task/categories.py. `id` is what the LLM must output and what
 # is saved with a submission; `label` is the default label, `labels` holds
-# per-language labels selected by PHENI_LANG.
+# per-language labels for the session's conversation language (ja / zh).
 categories:
   - id: hours
     label: 劳动时间
     labels:
       ja: 労働時間
+      zh: 劳动时间
   - id: pay
     label: 待遇福利
     labels:
       ja: 待遇・福利厚生
+      zh: 待遇福利
   - id: environment
     label: 工作环境
     labels:
       ja: 職場環境
+      zh: 工作环境
   - id: rules
     label: 制度规则
     labels:
       ja: 制度・規則
+      zh: 制度规则
   - id: people
     label: 人际
     labels:
       ja: 人間関係
+      zh: 人际关系
   - id: other
     label: 其他
     labels:
       ja: その他
+      zh: 其他

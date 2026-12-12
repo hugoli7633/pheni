@@ -1,7 +1,10 @@
 # UI text (Japanese). Every user-visible string of the web layer lives here.
-# To add a language, copy this file to <lang>.yaml (e.g. zh.yaml) and set
-# PHENI_LANG=<lang>; missing keys fall back to ja.yaml.
+# zh.yaml must have exactly the same keys and {placeholders}
+# (tests/unit/test_web_static.py). To add a language, also add it to
+# SUPPORTED_LANGS in app/config.py and write prompts/<lang>/.
 html_lang: ja
+# Shown on the language switch, always in the language itself.
+lang_name: 日本語
 app_name: フェニ酱
 tagline: 労働者過半数代表への意見を、匿名で整理してお届けするアシスタントです。
 
@@ -13,6 +16,10 @@ privacy:
     - 保存されるのは、あなたが確認した匿名化済みの要約だけです。代表だけが復号できる形で暗号化されます。
 
 dev_banner: 開発モード：送信内容はメモリ上の仮ストレージに置かれ、暗号化保存されません。再起動で消えます。
+
+lang_switch:
+  label: 言語 / 语言
+  hint: 選んだ言語で会話し、要約もその言語で作成します。
 
 start:
   heading: ご用件を選んでください

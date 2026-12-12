@@ -1,0 +1,123 @@
+# UI text (Simplified Chinese). Same keys and {placeholders} as ja.yaml
+# (tests/unit/test_web_static.py checks this).
+html_lang: zh-Hans
+# Shown on the language switch, always in the language itself.
+lang_name: 中文
+app_name: フェニ酱
+tagline: 帮你把对职场的意见匿名整理好，转达给劳动者过半数代表的助手。
+
+lang_switch:
+  label: 言語 / 语言
+  hint: 对话将使用所选语言进行，摘要也会用该语言撰写。
+
+privacy:
+  heading: 数据如何处理
+  points:
+    - 无需登录。不记录姓名、邮箱地址和 IP 地址。
+    - 对话只保存在服务器内存中，结束或超时后即被清除。
+    - 只保存经你本人确认、已匿名化的摘要，并加密为只有代表本人才能解密的形式。
+
+dev_banner: 开发模式：提交的内容只存放在内存中的临时存储里，不会加密保存，重启后即消失。
+
+start:
+  heading: 请选择你要做的事
+  opinion: 反映意见
+  opinion_hint: 把你在职场中在意的事情，匿名转达给代表。
+  status: 查询进度
+  status_hint: 用受理编号查询你反映的意见目前处理到哪一步。
+  feedback: 对本系统的反馈
+  feedback_hint: 匿名告诉我们哪里不好用、有什么改进建议（与意见分开处理）。
+
+describe:
+  heading_opinion: 请说说你在意的事情
+  heading_feedback: 请说说你对本系统的看法
+  intro_opinion: 请自由描述：发生了什么、带来了什么影响、多久发生一次、你希望怎样改善。
+  intro_feedback: 请自由描述：哪里不好用、哪些说明不好懂、有什么改进的想法等。
+  caution: 不必写人名、部门名称、日期等信息。即使写了，在保存前生成摘要时也会去掉。
+  label: 你的留言
+  send: 发送
+  thinking: 正在思考……（可能需要一点时间）
+
+chat:
+  heading: 请再多告诉我一些
+  you: 你
+  assistant: フェニ酱
+  answer_label: 回答
+  skip_hint: 如果不想回答，也可以写「不知道」或「不想回答」。
+
+static_form:
+  heading: 请自己写一份摘要
+  degraded_notice: 自动生成摘要的功能目前无法使用。麻烦你自己简短地整理想要转达给代表的内容，并去掉人名、部门名称、日期等能识别出个人或具体事件的信息。
+  summary_label: 摘要
+  summary_hint: 最多 {max} 字。
+  category_legend: 分类
+  next: 前往确认页面
+
+confirm:
+  heading: 确定按这个内容提交吗？
+  intro: 代表只会收到下面的摘要和分类。原始对话不会被保存。
+  summary_label: 摘要
+  category_label: 分类
+  degraded_note: 这份摘要是你自己写的，代表会先确认后再处理。
+  confirm: 按此内容提交
+  revise_legend: 要求修改
+  revise_label: 希望修改哪里？（选填）
+  revise: 修改
+  revisions_left: 还可以修改 {n} 次。
+  no_revisions_left: 已不能再修改。请选择提交或放弃。
+  abandon: 不提交，直接放弃
+
+ticket:
+  heading_opinion: 已受理
+  heading_feedback: 已收到你的反馈
+  label: 受理编号
+  save_notice: 请自行保存此编号，系统无法找回或重新发放
+  how_to_use: 之后可以在首页的「查询进度」中，用此编号查看处理情况。
+  copy_button: 复制编号
+  copied: 已复制
+  home: 返回首页
+
+status:
+  heading: 查询进度
+  label: 受理编号
+  hint: 例：ABCD-EFGH-JKMN
+  submit: 查询
+  result_heading: 查询结果
+  unknown: 没有找到这个编号。请检查是否输入有误。
+  current: 当前状态
+  labels:
+    received: 已受理
+    discussing: 讨论中
+    submitted_to_company: 已提交公司
+    answered: 公司已回复
+    closed: 已关闭
+
+ended:
+  heading: 已结束
+  body: 对话内容已从服务器内存中清除。
+  home: 返回首页
+
+expired:
+  notice: 对话已过期，内容已被清除。麻烦你从头再来一次。
+
+common:
+  abandon: 放弃（清除内容）
+  abandon_confirm_hint: 放弃后，到目前为止的内容会立即被清除。
+  back_home: 返回首页
+
+errors:
+  TASK_INVALID_EVENT: 现在无法进行这个操作。请按照页面上的提示操作。
+  TASK_EMPTY_INPUT: 请输入内容。
+  TASK_INPUT_TOO_LONG: 内容太长了，请简短一些。
+  TASK_INVALID_CATEGORY: 请选择分类。
+  TASK_REVISION_LIMIT: 已不能再修改。
+  TASK_SUBMIT_FAILED: 保存失败。请稍等片刻，再按一次「提交」。
+  TASK_BUSY: 正在处理上一个操作，请稍候。
+  WEB_CSRF: 页面已过期，请重新操作。
+  WEB_BAD_REQUEST: 无法受理你的输入。
+  WEB_TOO_LARGE: 提交的内容太大了。
+  WEB_INTERNAL: 出现了问题。请稍等片刻后重试。
+
+footer:
+  commit: 公开源代码的提交
+  source_note: 本页面的代码和提示词全部公开。
