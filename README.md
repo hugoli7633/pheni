@@ -130,6 +130,26 @@ key; it refuses to start without a valid `PHENI_AGE_RECIPIENTS`.
 - Guard (access code, rate limits, circuit breaker) plugs in at
   `app/web/guard_hook.py` (P2); P1 allows everything.
 
+## Representative CLI
+
+The representative's offline tools (PROJECT_SPEC §7) install as `pheni`.
+Today it has the `ticket` command, which works directly on the chat
+service's `tickets.sqlite3` (ticket hash → status only); conversation
+content never reaches it and ticket hashes are never printed.
+
+```sh
+# DB location: --data-dir, else $PHENI_DATA_DIR, else ./data (tickets.sqlite3).
+# A missing database is an error (exit 2), never created empty.
+pheni ticket set ABCD-EFGH-JKMN closed     # ids normalise: case/dashes/full width OK
+pheni ticket set ABCD-EFGH-JKMN 会社に提出済み   # ja/zh status labels are aliases
+pheni ticket get abcd-efgh-jkmn            # prints code + ja/zh labels
+pheni ticket stats                         # counts per status only
+```
+
+Statuses: `received`, `discussing`, `submitted_to_company`, `answered`,
+`closed`. Exit codes: 0 ok, 2 usage/data error. `decrypt`, `summarize`,
+`draft` and `publish` follow the same subcommand structure later.
+
 ## Test
 
 ```sh
