@@ -11,11 +11,12 @@ message、代码注释、测试数据都不行。PR 里只写「member feedback�
 1. **解密**（私钥只在本机）：
 
    ```sh
-   rclone sync gdrive:pheni-outbox ./inbox        # 你自己的 rclone 配置
-   pheni decrypt --in ./inbox --identity ~/.config/pheni/age-identity.key
+   mkdir -p ~/pheni-work && chmod 700 ~/pheni-work   # 仓库之外
+   rclone sync gdrive:pheni-outbox ~/pheni-work/inbox   # 你自己的 rclone 配置
+   pheni decrypt --in ~/pheni-work/inbox --identity ~/.config/pheni/age-identity.key
    ```
 
-   记下输出的临时文件夹（下面写作 `$D`）。
+   记下输出的临时文件夹（下面写作 `$D`）。`--out` 不能指向 git 工作区内。
 
 2. **列出反馈**（只显示 kind=feedback，跳过意见）：
 
@@ -58,8 +59,9 @@ message、代码注释、测试数据都不行。PR 里只写「member feedback�
    pheni feedback done $D <编号>                 # 会先确认；--yes 跳过确认
    ```
 
-   这会从 `$D/submissions.jsonl` 删除这条反馈，并删除默认位置的简报。另外请手动删除：
+   这会从 `$D/submissions.jsonl` 删除这条反馈，删除默认位置的简报，并打印这条反馈对应的
+   `.age` 文件名（来自 `$D/sources.json`）。另外请手动删除：
    - 用 `--out` 写到别处的简报；
-   - Google Drive 上对应的加密原件（以及本地 `./inbox` 里的副本）。
+   - Google Drive 上那个 `.age` 加密原件（以及 `~/pheni-work/inbox` 里的副本）。
 
    全部处理完后，删除整个 `$D` 文件夹。

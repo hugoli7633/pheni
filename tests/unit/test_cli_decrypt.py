@@ -282,3 +282,36 @@ def test_serialize_submission_fixture_roundtrip(tmp_path):
     assert record["lang"] == "zh"
     assert record["degraded"] is True
     assert record["summary"] == SUMMARY
+
+
+def test_out_inside_git_working_tree_is_refused(tmp_path, capsys):
+    id_path, identity = _identity_file(tmp_path)
+    in_dir = _in_dir(tmp_path, "a.age", _encrypt(_payload(), identity))
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    out = repo / "sub" / "decrypted"
+    assert _run(id_path, in_dir, out) == 2
+    assert not out.exists()
+    assert "git working tree" in capsys.readouterr().err
+
+
+def test_sources_map_names_age_files_by_record_id(tmp_path):
+    from cli.decrypt import record_id
+
+    id_path, identity = _identity_file(tmp_path)
+    p1, p2 = _payload(ticket="AAAA-AAAA-AAAA"), _payload(ticket="BBBB-BBBB-BBBB")
+    in_dir = _in_dir(tmp_path, "one.age", _encrypt(p1, identity))
+    _in_dir(tmp_path, "two.age", _encrypt(p2, identity))
+    _in_dir(tmp_path, "dup.age", _encrypt(p2, identity))
+    out = tmp_path / "out"
+    assert _run(id_path, in_dir, out) == 0
+    sources = out / "sources.json"
+    assert sources.stat().st_mode & 0o777 == 0o600
+    assert json.loads(sources.read_text(encoding="utf-8")) == {
+        record_id(p1): ["one.age"],
+        record_id(p2): ["dup.age", "two.age"],
+    }
+    # File names stay out of the shareable outputs.
+    for name in ("submissions.jsonl", "summary.txt"):
+        assert ".age" not in (out / name).read_text(encoding="utf-8")
+    assert SUMMARY not in sources.read_text(encoding="utf-8")

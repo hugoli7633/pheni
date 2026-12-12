@@ -21,3 +21,9 @@ data/
 *.sqlite
 *.sqlite3
 *.db
+
+# Representative's plaintext work folders (pheni decrypt / feedback brief).
+# They belong outside the repo; these entries are a second line of defence.
+decrypted/
+inbox/
+feedback-*-brief.md

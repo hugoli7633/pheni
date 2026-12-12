@@ -152,7 +152,34 @@ def test_done_with_yes_removes_record_and_brief(ddir, capsys):
     assert _ids(ddir) == [other]
     assert not fb.default_brief_path(ddir, fid).exists()
     assert not list(ddir.glob(".*.tmp"))
-    assert "Google Drive" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "no sources.json entry" in out  # decrypt output without a sources map
+
+
+def test_done_prints_age_file_from_sources_map(ddir, capsys):
+    fid, other = _ids(ddir)
+    (ddir / "sources.json").write_text(
+        json.dumps({fid: ["0123abcd.age"], other: ["ffff.age"]}), encoding="utf-8"
+    )
+    assert main(["feedback", "done", str(ddir), fid, "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "Google Drive" in out
+    assert "  0123abcd.age" in out
+    assert "ffff.age" not in out
+
+
+def test_done_with_corrupt_sources_map_still_works(ddir, capsys):
+    fid = _ids(ddir)[0]
+    (ddir / "sources.json").write_text("{not json", encoding="utf-8")
+    assert main(["feedback", "done", str(ddir), fid, "--yes"]) == 0
+    assert "no sources.json entry" in capsys.readouterr().out
+
+
+def test_ids_match_decrypt_record_id():
+    from cli.decrypt import record_id
+
+    record = _record()
+    assert fb.local_id(record) == record_id(record)
 
 
 def test_done_asks_and_can_be_cancelled(ddir, monkeypatch, capsys):
