@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -54,6 +55,38 @@ def test_set_status_rejects_unknown(index: TicketIndex) -> None:
     with pytest.raises(ValueError):
         index.set_status(ticket, "exploded")
     assert index.get_status(ticket) == "received"
+
+
+def test_set_status_unknown_ticket_raises_keyerror(index: TicketIndex) -> None:
+    ticket = new_ticket_id()
+    with pytest.raises(KeyError):
+        index.set_status(ticket, "discussing")
+    assert index.get_status(ticket) is None
+
+
+def test_create_twice_raises_integrityerror(index: TicketIndex) -> None:
+    ticket = new_ticket_id()
+    index.create(ticket)
+    index.set_status(ticket, "discussing")
+    with pytest.raises(sqlite3.IntegrityError):
+        index.create(ticket)
+    # The existing row is untouched.
+    assert index.get_status(ticket) == "discussing"
+
+
+def test_concurrent_create_and_get_status(index: TicketIndex) -> None:
+    tickets = [new_ticket_id() for _ in range(8)]
+
+    def work(ticket: str) -> str:
+        index.create(ticket)
+        return index.get_status(ticket)  # type: ignore[no-any-return]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(work, tickets))
+
+    assert results == ["received"] * 8
+    for ticket in tickets:
+        assert index.get_status(ticket) == "received"
 
 
 def test_updated_at_is_date_only(tmp_path: Path) -> None:

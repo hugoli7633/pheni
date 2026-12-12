@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import sqlite3
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -29,7 +30,10 @@ class TicketIndex:
     """SQLite index storing only sha256(ticket id) -> status + UTC date."""
 
     def __init__(self, db_path: Path) -> None:
-        self._conn = sqlite3.connect(db_path)
+        # The web app calls this from FastAPI worker threads, so one shared
+        # connection is guarded by a lock instead of thread affinity.
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.execute(
             """
             CREATE TABLE IF NOT EXISTS tickets (
@@ -46,30 +50,41 @@ class TicketIndex:
         return hashlib.sha256(ticket_id.encode("utf-8")).hexdigest()
 
     def create(self, ticket_id: str) -> None:
-        """Register a new ticket with status 'received'."""
-        self._conn.execute(
-            "INSERT OR REPLACE INTO tickets (ticket_hash, status, updated_at) VALUES (?, ?, ?)",
-            (self._hash(ticket_id), "received", self._today()),
-        )
-        self._conn.commit()
+        """Register a new ticket with status 'received'.
+
+        An existing ticket is never overwritten: sqlite3.IntegrityError
+        propagates on a duplicate ticket id.
+        """
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO tickets (ticket_hash, status, updated_at) VALUES (?, ?, ?)",
+                (self._hash(ticket_id), "received", self._today()),
+            )
+            self._conn.commit()
 
     def get_status(self, ticket_id: str) -> str | None:
-        row = self._conn.execute(
-            "SELECT status FROM tickets WHERE ticket_hash = ?", (self._hash(ticket_id),)
-        ).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT status FROM tickets WHERE ticket_hash = ?", (self._hash(ticket_id),)
+            ).fetchone()
         return None if row is None else row[0]
 
     def set_status(self, ticket_id: str, status: str) -> None:
+        """Update an existing ticket; raises KeyError if it does not exist."""
         if status not in VALID_STATUSES:
             raise ValueError(f"unknown ticket status: {status!r}")
-        self._conn.execute(
-            "INSERT OR REPLACE INTO tickets (ticket_hash, status, updated_at) VALUES (?, ?, ?)",
-            (self._hash(ticket_id), status, self._today()),
-        )
-        self._conn.commit()
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE tickets SET status = ?, updated_at = ? WHERE ticket_hash = ?",
+                (status, self._today(), self._hash(ticket_id)),
+            )
+            if cursor.rowcount == 0:
+                raise KeyError(ticket_id)
+            self._conn.commit()
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     @staticmethod
     def _today() -> str:
