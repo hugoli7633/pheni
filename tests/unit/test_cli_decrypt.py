@@ -154,6 +154,49 @@ def test_identity_mode_0644_is_usage_error(tmp_path, capsys):
     assert "AGE-SECRET-KEY" not in err  # never the identity contents
 
 
+def test_agekeygen_format_identity_file(tmp_path):
+    """age-keygen writes comment lines before the key; they must be skipped."""
+    id_path, identity = _identity_file(tmp_path)
+    key_line = id_path.read_text(encoding="utf-8").strip()
+    formatted = tmp_path / "agekeygen.key"
+    formatted.write_text(
+        f"# created: 2026-12-01T00:00:00Z\n# public key: {identity.to_public()}\n{key_line}\n",
+        encoding="utf-8",
+    )
+    formatted.chmod(0o600)
+    in_dir = _in_dir(tmp_path, "a.age", _encrypt(_payload(), identity))
+    out = tmp_path / "out"
+    assert _run(formatted, in_dir, out) == 0
+    record = json.loads((out / "submissions.jsonl").read_text(encoding="utf-8"))
+    assert record["summary"] == SUMMARY
+
+
+def test_identity_file_with_two_keys_second_matches(tmp_path):
+    """A file may hold several keys; every one is offered to pyrage."""
+    first = x25519.Identity.generate()
+    second = x25519.Identity.generate()
+    id_path = tmp_path / "two-keys.key"
+    id_path.write_text(f"{first}\n{second}\n", encoding="utf-8")
+    id_path.chmod(0o600)
+    in_dir = _in_dir(tmp_path, "a.age", _encrypt(_payload(), second))
+    out = tmp_path / "out"
+    assert _run(id_path, in_dir, out) == 0
+    record = json.loads((out / "submissions.jsonl").read_text(encoding="utf-8"))
+    assert record["summary"] == SUMMARY
+
+
+def test_identity_file_without_valid_keys_is_usage_error(tmp_path, capsys):
+    identity = x25519.Identity.generate()
+    id_path = tmp_path / "garbage.key"
+    id_path.write_text("# created: 2026-12-01T00:00:00Z\n\nnot-a-key-line\n", encoding="utf-8")
+    id_path.chmod(0o600)
+    in_dir = _in_dir(tmp_path, "a.age", _encrypt(_payload(), identity))
+    assert _run(id_path, in_dir, tmp_path / "out") == 2
+    err = capsys.readouterr().err
+    assert "no valid age identity" in err
+    assert "not-a-key-line" not in err  # never echo the file's lines
+
+
 def test_out_not_empty_is_usage_error(tmp_path, capsys):
     id_path, identity = _identity_file(tmp_path)
     in_dir = _in_dir(tmp_path, "a.age", _encrypt(_payload(), identity))

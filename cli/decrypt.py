@@ -21,12 +21,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 from collections import Counter
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import pyrage
 from pyrage import x25519
@@ -49,11 +50,45 @@ def _fail(msg: str) -> int:
     return 2
 
 
-def _check_identity(args: argparse.Namespace) -> x25519.Identity | None:
-    """Load the identity file, or None after printing a usage error.
+def _load_identities(path: Path) -> list[x25519.Identity] | None:
+    """Parse every key line of an age identity file (age-keygen format).
 
-    Never prints the file's contents; only its path may appear in messages.
+    Empty lines and ``# comment`` lines are skipped, and a file may hold
+    several keys; unparseable key lines are skipped too. Returns None after
+    printing a usage error when the file holds no valid identity. Messages
+    never echo the file's lines or contents; only its path may appear.
     """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        print(
+            f"cannot read age identity file {path} ({type(e).__name__})",
+            file=sys.stderr,
+            flush=True,
+        )
+        return None
+    identities: list[x25519.Identity] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        try:
+            identities.append(x25519.Identity.from_str(stripped))
+        except Exception:  # noqa: BLE001, S112 - an unparseable line is skipped, never echoed
+            continue
+    if not identities:
+        print(
+            f"no valid age identity in {path}: expected lines like "
+            "'AGE-SECRET-KEY-1...' ('# comment' lines are ignored)",
+            file=sys.stderr,
+            flush=True,
+        )
+        return None
+    return identities
+
+
+def _check_identity(args: argparse.Namespace) -> list[x25519.Identity] | None:
+    """Load the identity file's keys, or None after printing a usage error."""
     path = Path(args.identity)
     if not path.is_file():
         print(f"identity file not found: {path}", file=sys.stderr, flush=True)
@@ -65,15 +100,7 @@ def _check_identity(args: argparse.Namespace) -> x25519.Identity | None:
             flush=True,
         )
         return None
-    try:
-        return x25519.Identity.from_str(path.read_text(encoding="utf-8").strip())
-    except Exception as e:  # noqa: BLE001 - pyrage raises varied errors; never echo contents
-        print(
-            f"cannot parse age identity file {path} ({type(e).__name__})",
-            file=sys.stderr,
-            flush=True,
-        )
-        return None
+    return _load_identities(path)
 
 
 def _validate(payload: Any) -> str | None:
@@ -112,10 +139,10 @@ def _validate(payload: Any) -> str | None:
     return None
 
 
-def _decrypt_file(path: Path, identity: x25519.Identity) -> dict[str, Any]:
+def _decrypt_file(path: Path, identities: list[x25519.Identity]) -> dict[str, Any]:
     """Decrypt + parse + validate one file. Raises ValueError with a
     field-level reason (never the content) on failure."""
-    plaintext = pyrage.decrypt(path.read_bytes(), [identity])
+    plaintext = pyrage.decrypt(path.read_bytes(), identities)
     try:
         payload = json.loads(plaintext)
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
@@ -142,13 +169,19 @@ def _prepare_out_dir(raw: str | None) -> Path:
     return out
 
 
+def _create_private(path: Path) -> TextIO:
+    """Create ``path`` 0600 from the first byte (umask-proof, never truncates
+    an existing file: the output folder is fresh or empty by contract)."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
+    return os.fdopen(fd, "w", encoding="utf-8")
+
+
 def _write_outputs(out_dir: Path, records: list[dict[str, Any]], failed: list[str]) -> None:
     records.sort(key=lambda r: (r["date"], r["ticket"]))
     jsonl = out_dir / "submissions.jsonl"
-    with jsonl.open("w", encoding="utf-8") as f:
+    with _create_private(jsonl) as f:
         for record in records:
             f.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
-    jsonl.chmod(FILE_MODE)
 
     counts = {
         "kind": Counter(r["kind"] for r in records),
@@ -162,13 +195,13 @@ def _write_outputs(out_dir: Path, records: list[dict[str, Any]], failed: list[st
         for key in sorted(counter):
             lines.append(f"  {key}: {counter[key]}")
     summary = out_dir / "summary.txt"
-    summary.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    summary.chmod(FILE_MODE)
+    with _create_private(summary) as f:
+        f.write("\n".join(lines) + "\n")
 
 
 def _cmd_decrypt(args: argparse.Namespace) -> int:
-    identity = _check_identity(args)
-    if identity is None:
+    identities = _check_identity(args)
+    if identities is None:
         return 2
     in_dir = Path(args.in_dir)
     if not in_dir.is_dir():
@@ -183,7 +216,7 @@ def _cmd_decrypt(args: argparse.Namespace) -> int:
     failed: list[str] = []
     for path in files:
         try:
-            records.append(_decrypt_file(path, identity))
+            records.append(_decrypt_file(path, identities))
         except Exception as e:  # noqa: BLE001 - any per-file failure is "skip and count"
             # Report by file name only: the reason is a category, never content.
             reason = str(e) if isinstance(e, ValueError) else type(e).__name__
