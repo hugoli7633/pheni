@@ -22,11 +22,14 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from fastapi import Request
 
 # What the member is trying to do; lets the guard budget per action.
-# "view" is GET / (only global switches apply to it).
-Action = Literal["view", "start", "lang", "message", "static_form", "confirm", "ticket", "abandon"]
+# "view" is GET /; "access" is POST /access (the member's access code).
+Action = Literal[
+    "view", "start", "lang", "access", "message", "static_form", "confirm", "ticket", "abandon"
+]
 
 # Special pages a rejection can ask for instead of the current view.
-GuardView = Literal["busy", "maintenance"]
+# "access_code": the access-code entry page (shown with the error, if any).
+GuardView = Literal["busy", "maintenance", "access_code"]
 
 # Overall service state shown on GET /status (no counts: nothing that could
 # help de-anonymise a member).

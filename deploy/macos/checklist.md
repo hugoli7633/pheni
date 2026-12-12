@@ -73,6 +73,9 @@ member the URL. Every item is either a command to run or a thing to verify.
   `pheni decrypt --identity` on the representative's own machine.
 - [ ] The wrappers refuse to start if the env file is group/world readable or
   contains an `AGE-SECRET-KEY` — trust that, don't work around it.
+- [ ] A members' **access code is set** (the app refuses to start without one):
+  `uv run python -m app.guard.access_code show` says `access code: set`. Only
+  its hash is on disk; set / rotate it as in `docs/handover.md` §4.8.
 
 ## 4. Storage outbox (PROJECT_SPEC §6)
 

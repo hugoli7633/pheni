@@ -3,7 +3,8 @@
 Each request passes the layers in this order; the first rejection wins::
 
     0. ControlLayer          global switches (maintenance / read-only / pause)
-    1. [slot] access code    P2 step 2 — not in this PR (owner decision pending)
+    1. AccessCodeLayer       shared member code (app.guard.access_code); only
+                             when a code source is configured
     2. [slot] IP-hash rate   P2 step 2 — not in this PR (owner decision pending)
     3. SessionRateLayer      token bucket: 1 message / 3 s per session
     4. InputLayer            length, line count, binary / control characters
@@ -22,7 +23,7 @@ To add a layer, implement :class:`Layer` and insert it into
 :class:`GuardDecision` to reject, or ``None`` to pass the request on.
 
 Privacy: all state is in memory, keyed by the session id the session store
-already holds; nothing is written to disk (control.json is only read) and
+already holds; nothing is written to disk (control.json and access_code.json are only read) and
 logs carry only event names and error codes.
 """
 
@@ -37,6 +38,13 @@ from typing import Any, Protocol
 
 from fastapi import Request
 
+from app.guard.access_code import (
+    AccessCodeConfigError,
+    AccessCodeFileError,
+    AccessCodeLayer,
+    AccessCodeSource,
+    StaticAccessCode,
+)
 from app.guard.breaker import BreakerState, CircuitBreaker
 from app.guard.budget import SessionBudget, current_budget
 from app.guard.concurrency import LLMGate, Ticket
@@ -85,6 +93,9 @@ class GuardContext:
     now: float
     flags: ControlFlags
     sid: str | None = None
+    # The session cookie as sent, for every action (``sid`` is only set for
+    # actions that belong to a session). Used by the access-code layer.
+    cookie_sid: str | None = None
     state: GuardSessionState | None = None
     ticket: Ticket | None = None
     notice_code: str | None = None
@@ -134,7 +145,7 @@ class ControlLayer:
             return reject("GUARD_MAINTENANCE", 503, view="maintenance")
         new_session = action == "start" and ctx.value("entry") != "status"
         if flags.read_only:
-            if action in ("view", "lang", "ticket", "abandon"):
+            if action in ("view", "lang", "access", "ticket", "abandon"):
                 ctx.notice_code = "GUARD_READ_ONLY"
                 return None
             if action == "start" and not new_session:
@@ -290,9 +301,19 @@ class GuardLease:
 
 def default_layers(chain: GuardChain) -> list[Layer]:
     lim = chain.limits
+    layers: list[Layer] = [ControlLayer()]
+    if chain.access is not None:
+        # SLOT 1 — access code.
+        layers.append(
+            AccessCodeLayer(
+                chain.access,
+                is_admitted=chain.is_admitted,
+                max_failures_per_minute=lim.access_code.max_failures_per_minute,
+                clock=chain.clock,
+            )
+        )
     return [
-        ControlLayer(),
-        # SLOT 1 — access code (P2 step 2): AccessCodeLayer(...) goes here.
+        *layers,
         # SLOT 2 — per-IP-hash rate (P2 step 2): IpRateLayer(DailyIpSessionQuota(...))
         #          goes here; it must hash the IP with app.guard.ip_hash only.
         SessionRateLayer(lim.rate.per_session_seconds_between_messages),
@@ -313,8 +334,11 @@ class GuardChain:
         control: ControlSource | StaticControl | None = None,
         clock: Clock = time.monotonic,
         layers: Callable[[GuardChain], Sequence[Layer]] = default_layers,
+        access: AccessCodeSource | StaticAccessCode | None = None,
     ) -> None:
         self.limits = limits or GuardLimits()
+        # None: no access-code layer (tests, dev mode without a code).
+        self.access = access
         self.control = control or StaticControl()
         self.clock = clock
         c = self.limits.concurrency
@@ -323,6 +347,7 @@ class GuardChain:
         self._sessions: dict[str, GuardSessionState] = {}
         self._is_live: Callable[[str], bool] | None = None
         self._flow_of: Callable[[str], str | None] | None = None
+        self._is_admitted: Callable[[str], bool] | None = None
         self.layers: list[Layer] = list(layers(self))
 
     @property
@@ -341,6 +366,14 @@ class GuardChain:
     ) -> None:
         self._is_live = is_live
         self._flow_of = flow_of
+
+    def bind_admission(self, is_admitted: Callable[[str], bool]) -> None:
+        """Where the access-code layer asks whether a session cookie was
+        admitted (the in-memory session store; :mod:`app.web.main` binds it)."""
+        self._is_admitted = is_admitted
+
+    def is_admitted(self, sid: str) -> bool:
+        return self._is_admitted is not None and self._is_admitted(sid)
 
     def forget_session(self, sid: str) -> None:
         self._sessions.pop(sid, None)
@@ -401,6 +434,7 @@ class GuardChain:
             now=now,
             flags=self.control.flags(),
             sid=sid if action in _SESSION_ACTIONS else None,
+            cookie_sid=sid,
             flow_of=self._flow_of,
         )
         ctx.state = self._state_for(ctx.sid, now)
@@ -424,9 +458,35 @@ class GuardChain:
         return f"GuardChain(layers={[layer.name for layer in self.layers]})"
 
 
+def build_access(settings: Any, limits: GuardLimits) -> AccessCodeSource | None:
+    """The access-code source, or None (layer disabled).
+
+    Production refuses to start without a valid access_code.json
+    (:class:`AccessCodeConfigError`), like a missing PHENI_AGE_RECIPIENTS.
+    Dev mode (PHENI_DEV_FAKE_STORAGE=1) without one disables the layer and
+    logs ``guard.access_code_disabled``."""
+    storage = getattr(settings, "storage", None)
+    if storage is None:
+        log_event(logger, "guard.access_code_disabled", level=logging.WARNING)
+        return None
+    source = AccessCodeSource(storage.data_dir, reread_s=limits.access_code.reread_seconds)
+    try:
+        source.load_strict()
+    except AccessCodeFileError as e:
+        if getattr(storage, "dev_fake", False):
+            log_event(logger, "guard.access_code_disabled", level=logging.WARNING)
+            return None
+        raise AccessCodeConfigError(
+            f"no usable access code in PHENI_DATA_DIR ({e.code}): run "
+            "`python -m app.guard.access_code set`, or PHENI_DEV_FAKE_STORAGE=1 "
+            "for local development"
+        ) from None
+    return source
+
+
 def build_guard(settings: Any, *, limits: GuardLimits | None = None) -> GuardChain:
     """The production guard: limits from config/limits.yaml + env, control.json
-    in PHENI_DATA_DIR."""
+    and access_code.json in PHENI_DATA_DIR."""
     limits = limits or load_limits()
     storage = getattr(settings, "storage", None)
     control: ControlSource | StaticControl
@@ -434,4 +494,4 @@ def build_guard(settings: Any, *, limits: GuardLimits | None = None) -> GuardCha
         control = ControlSource(storage.data_dir, reread_s=limits.control.reread_seconds)
     else:
         control = StaticControl()
-    return GuardChain(limits, control=control)
+    return GuardChain(limits, control=control, access=build_access(settings, limits))

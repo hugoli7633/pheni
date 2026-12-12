@@ -1,0 +1,26 @@
+<form class="lang-switch" method="post" action="/lang" aria-labelledby="lang-switch-label">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+  <span id="lang-switch-label" class="lang-switch-label">{{ t.lang_switch.label }}</span>
+  {% for code, name, tag in lang_choices %}
+  <button type="submit" name="lang" value="{{ code }}" lang="{{ tag }}" class="lang-option{% if code == lang %} current{% endif %}" aria-pressed="{{ 'true' if code == lang else 'false' }}">{{ name }}</button>
+  {% endfor %}
+  <p class="hint">{{ t.lang_switch.hint }}</p>
+</form>
+<h1>{{ t.access.heading }}</h1>
+<p class="lead">{{ t.tagline }}</p>
+<p>{{ t.access.intro }}</p>
+<form method="post" action="/access" hx-post="/access" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+  <input type="hidden" name="lang" value="{{ lang }}">
+  <label for="code">{{ t.access.label }}</label>
+  {# Never pre-filled: the submitted code is not echoed back. #}
+  <input id="code" name="code" type="text" inputmode="text" autocapitalize="none" autocomplete="off" spellcheck="false" maxlength="128" required aria-describedby="code-hint" data-autofocus>
+  <p id="code-hint" class="hint">{{ t.access.hint }}</p>
+  <button type="submit" class="primary">{{ t.access.submit }}</button>
+</form>
+<section class="privacy" aria-labelledby="privacy-h">
+  <h2 id="privacy-h">{{ t.privacy.heading }}</h2>
+  <ul>
+  {% for p in t.privacy.points %}<li>{{ p }}</li>{% endfor %}
+  </ul>
+</section>
