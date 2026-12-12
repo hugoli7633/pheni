@@ -43,6 +43,7 @@ time and the alternative contact. No restart needed either.
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `PHENI_HTTP_PORT` | `8088` | port Caddy listens on (8080 is taken by the local LLM proxy on dev machines) |
 | `PHENI_APP_UPSTREAM` | `127.0.0.1:8000` | app to reverse-proxy to |
 | `PHENI_DATA_DIR` | `/srv/pheni/data` | directory holding `maintenance.flag` |
 | `PHENI_CADDY_ROOT` | `/srv/pheni/deploy/caddy` | directory with the maintenance pages |

@@ -23,6 +23,15 @@ def test_vendored_htmx_matches_pinned_sri():
     assert HTMX_SRI in (WEB_DIR / "static" / "VENDOR.md").read_text(encoding="utf-8")
 
 
+def test_no_style_tags_or_style_attributes_in_templates():
+    # The app CSP allows style-src 'self' only, so inline <style> blocks and
+    # style= attributes would be dropped by the browser. Keep all CSS here.
+    for path in (WEB_DIR / "templates").rglob("*.html"):
+        text = path.read_text(encoding="utf-8")
+        assert not re.search(r"<style[\s>]", text), path
+        assert not re.search(r"(?<![\w-])style\s*=", text), path
+
+
 def test_no_external_resources_in_templates_or_static():
     for path in [*(WEB_DIR / "templates").rglob("*.html"), *(WEB_DIR / "static").glob("*.css")]:
         text = path.read_text(encoding="utf-8")

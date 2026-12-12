@@ -33,6 +33,13 @@ def test_reverse_proxy_to_app_with_env_upstream() -> None:
     assert "reverse_proxy {$PHENI_APP_UPSTREAM:127.0.0.1:8000}" in text
 
 
+def test_listen_port_is_env_configurable() -> None:
+    # 8080 is taken by the local LLM proxy on dev machines; default 8088.
+    text = CADDYFILE.read_text(encoding="utf-8")
+    assert re.search(r":\{\$PHENI_HTTP_PORT:8088\}\s*\{", text)
+    assert ":8080 {" not in text
+
+
 def test_maintenance_flag_path_is_env_configurable() -> None:
     text = CADDYFILE.read_text(encoding="utf-8")
     assert "{$PHENI_DATA_DIR" in text

@@ -124,3 +124,14 @@ body:lang(zh) { font-family: system-ui, -apple-system, "PingFang SC", "Noto Sans
 .site-footer a { color: inherit; }
 code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* Banner announcements (config/announcements.yaml -> _announcements.html).
+   Must live here, not inline in the template: CSP style-src is 'self'. */
+.announcements { display: flex; flex-direction: column; }
+.announcement {
+  padding: .5rem 1rem; text-align: center; font-size: .92rem;
+  border-bottom: 1px solid var(--border);
+}
+.announcement-info { background: var(--notice-bg); color: var(--fg); }
+.announcement-warning { background: var(--dev-bg); color: var(--dev-fg); }
+.announcement-critical { background: var(--error-bg); color: var(--error-fg); font-weight: 600; }

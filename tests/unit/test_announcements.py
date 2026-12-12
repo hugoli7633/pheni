@@ -137,3 +137,60 @@ def test_register_exposes_a_callable_global() -> None:
     # The shipped config/announcements.yaml is an empty list.
     assert fn("ja") == []
     assert fn("zh") == []
+
+
+# ------------------------------------------------------------- web level
+
+
+def test_start_page_shows_active_announcement_escaped_and_hides_expired(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The banner is registered in main.py and reaches the rendered page."""
+    from fastapi.testclient import TestClient
+
+    from app.config import load_settings
+    from app.web.main import create_app
+
+    path = tmp_path / "announcements.yaml"
+    _write(
+        path,
+        [
+            # Active far outside any realistic "now"; text carries HTML that
+            # must reach the page escaped (autoescape, no |safe).
+            _item(
+                id="active-window",
+                starts_at="2000-01-01T00:00:00+00:00",
+                ends_at="2100-01-01T00:00:00+00:00",
+                level="critical",
+                text_ja="<b>ただいま</b> 確認中 &  Mixed",
+                text_zh="<b>正在检查</b> 中 & Mixed",
+            ),
+            _item(
+                id="expired-window",
+                starts_at="2000-01-01T00:00:00+00:00",
+                ends_at="2001-01-01T00:00:00+00:00",
+                text_ja="古い告知",
+                text_zh="过期通知",
+            ),
+        ],
+    )
+    # Point the module-level board at the temporary file for this test only.
+    monkeypatch.setattr(ann, "_DEFAULT", ann.AnnouncementBoard(path))
+    settings = load_settings(
+        {
+            "PHENI_COMMIT_SHA": "0" * 40,
+            "PHENI_DATA_DIR": str(tmp_path / "data"),
+            "PHENI_DEV_FAKE_STORAGE": "1",
+        }
+    )
+    with TestClient(create_app(settings, llm=None), base_url="https://testserver") as client:
+        ja = client.get("/", cookies={"pheni_lang": "ja"}).text
+        zh = client.get("/", cookies={"pheni_lang": "zh"}).text
+
+    # Active item: per-language text, escaped, critical -> role="alert".
+    assert '<div class="announcement announcement-critical" role="alert">' in ja
+    assert "&lt;b&gt;ただいま&lt;/b&gt; 確認中 &amp;  Mixed" in ja
+    assert "<b>ただいま</b>" not in ja  # raw HTML must not survive
+    assert "&lt;b&gt;正在检查&lt;/b&gt; 中 &amp; Mixed" in zh
+    # Expired item: never rendered.
+    assert "古い告知" not in ja and "过期通知" not in zh

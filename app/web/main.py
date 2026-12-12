@@ -69,6 +69,7 @@ from app.task import (
 from app.task.machine import ROLE_ASSISTANT, ROLE_MEMBER
 from app.task.session_store import InMemorySessionStore
 from app.version import resolve_commit_hash, short
+from app.web import announcements
 from app.web.guard_hook import Action, AllowAll, Guard, GuardDecision, GuardHarness
 from app.web.i18n import load_locale, negotiate_lang
 from app.web.security import (
@@ -160,6 +161,8 @@ def create_app(
         (lang, locales[lang]["lang_name"], locales[lang]["html_lang"]) for lang in languages
     ]
     templates = Jinja2Templates(directory=str(WEB_DIR / "templates"))
+    # Banner announcements (config/announcements.yaml) for _announcements.html.
+    announcements.register(templates.env)
     common: dict[str, Any] = {
         "commit_html": Markup(_commit_html(commit, settings.source_url)),  # noqa: S704 - escaped above
         "dev_banner": storage.dev_fake,
