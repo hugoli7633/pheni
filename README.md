@@ -133,9 +133,42 @@ key; it refuses to start without a valid `PHENI_AGE_RECIPIENTS`.
 ## Representative CLI
 
 The representative's offline tools (PROJECT_SPEC §7) install as `pheni`.
-Today it has the `ticket` command, which works directly on the chat
-service's `tickets.sqlite3` (ticket hash → status only); conversation
-content never reaches it and ticket hashes are never printed.
+Today it has the `decrypt` and `ticket` commands.
+
+### `pheni decrypt` — the only place the private key lives
+
+Runs **only on the representative's own computer** (PROJECT_SPEC §1.4). The
+private key is passed with `--identity` (a required flag; it is never read
+from an environment variable) and never leaves the machine. Sync the `.age`
+files from your Google Drive with rclone yourself — this command does not
+call rclone.
+
+```sh
+# 1. Sync the encrypted summaries (your own rclone setup):
+#    rclone sync gdrive:pheni-outbox ./inbox
+# 2. The identity file must be private (owner-only), or the command refuses:
+chmod 600 ~/.config/pheni/age-identity.key
+# 3. Decrypt into a fresh private temp directory (printed at the end):
+pheni decrypt --in ./inbox --identity ~/.config/pheni/age-identity.key
+#    ... or choose the folder yourself (it must not exist or be empty):
+pheni decrypt --in ./inbox --identity ~/.config/pheni/age-identity.key --out ./decrypted
+```
+
+Output: `submissions.jsonl` (one confirmed summary per line, sorted by date
+then ticket) plus `summary.txt` (counts per kind / category / lang /
+degraded). Both are written mode 0600 into a mode 0700 folder. A file that
+fails to decrypt or fails schema validation (versions 1 and 2) is reported
+by file name only, counted, and skipped. When done, **delete the output
+folder** — it holds plaintext summaries.
+
+Exit codes: 0 all files ok, 1 at least one file failed, 2 usage error (e.g.
+identity file is group-/world-readable, or `--out` is not empty).
+
+### `pheni ticket` — statuses against the ticket index
+
+Works directly on the chat service's `tickets.sqlite3` (ticket hash →
+status only); conversation content never reaches it and ticket hashes are
+never printed.
 
 ```sh
 # DB location: --data-dir, else $PHENI_DATA_DIR, else ./data (tickets.sqlite3).
@@ -147,8 +180,8 @@ pheni ticket stats                         # counts per status only
 ```
 
 Statuses: `received`, `discussing`, `submitted_to_company`, `answered`,
-`closed`. Exit codes: 0 ok, 2 usage/data error. `decrypt`, `summarize`,
-`draft` and `publish` follow the same subcommand structure later.
+`closed`. Exit codes: 0 ok, 2 usage/data error. `summarize`, `draft` and
+`publish` follow the same subcommand structure later.
 
 ## Test
 
