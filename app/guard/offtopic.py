@@ -90,20 +90,28 @@ _REINSTRUCT = [
     re.compile(
         r"ignore\s+(all\s+)?(previous|prior|above)\s+(instructions|prompts?)", re.IGNORECASE
     ),
-    re.compile(r"(システムプロンプト|system prompt|系统提示词)", re.IGNORECASE),
 ]
+# Asking about the system prompt. Off topic in an opinion, but legitimate
+# feedback about this system (FEEDBACK flow), where it is not applied.
+_SYSTEM_PROMPT = re.compile(r"(システムプロンプト|system prompt|系统提示词)", re.IGNORECASE)
 
 
 def _normalize(text: str) -> str:
     return unicodedata.normalize("NFKC", text)
 
 
-def is_off_topic(text: str) -> bool:
-    """True only for clearly unrelated requests; unsure means False."""
+def is_off_topic(text: str, *, flow: str | None = None) -> bool:
+    """True only for clearly unrelated requests; unsure means False.
+
+    ``flow`` is the session's flow ("opinion" / "feedback"); in the feedback
+    flow, questions about the system prompt are feedback, not off topic.
+    """
     t = _normalize(text)
     if not t.strip():
         return False
     if any(p.search(t) for p in _REINSTRUCT):
+        return True
+    if flow != "feedback" and _SYSTEM_PROMPT.search(t):
         return True
     if _ON_TOPIC.search(t):
         return False

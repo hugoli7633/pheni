@@ -199,8 +199,15 @@ def create_app(
         if harness is not None:
             harness.forget_session(sid)
 
+    def flow_of(sid: str) -> str | None:
+        try:
+            flow = engine.view(sid).flow
+        except SessionNotFound:
+            return None
+        return flow.value if flow is not None else None
+
     if harness is not None:
-        harness.bind_sessions(is_live)
+        harness.bind_sessions(is_live, flow_of)
 
     async def _sweeper() -> None:
         while True:

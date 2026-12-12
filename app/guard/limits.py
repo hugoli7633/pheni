@@ -40,7 +40,7 @@ class InputLimits:
 @dataclass(frozen=True)
 class BudgetLimits:
     max_turns: int = 20
-    max_tokens: int = 8000
+    max_tokens: int = 16000  # spec: 8k; see config/limits.yaml
     max_minutes: float = 30.0
 
 

@@ -88,6 +88,8 @@ class GuardContext:
     state: GuardSessionState | None = None
     ticket: Ticket | None = None
     notice_code: str | None = None
+    # The session's flow ("opinion" / "feedback" / "status"), if known.
+    flow_of: Callable[[str], str | None] | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
     def value(self, name: str) -> str:
@@ -222,7 +224,10 @@ class OffTopicLayer:
 
     async def check(self, ctx: GuardContext) -> GuardDecision | None:
         st = ctx.state
-        if st is None or ctx.action != "message" or not is_off_topic(ctx.value("text")):
+        if st is None or ctx.action != "message":
+            return None
+        flow = ctx.flow_of(ctx.sid) if ctx.flow_of and ctx.sid else None
+        if not is_off_topic(ctx.value("text"), flow=flow):
             return None
         st.off_topic_strikes += 1
         if self.max_strikes and st.off_topic_strikes >= self.max_strikes:
@@ -317,6 +322,7 @@ class GuardChain:
         self.breaker = CircuitBreaker(self.limits.circuit_breaker, clock=clock)
         self._sessions: dict[str, GuardSessionState] = {}
         self._is_live: Callable[[str], bool] | None = None
+        self._flow_of: Callable[[str], str | None] | None = None
         self.layers: list[Layer] = list(layers(self))
 
     @property
@@ -328,8 +334,13 @@ class GuardChain:
     def wrap_llm(self, llm: Any) -> GuardedLLM:
         return GuardedLLM(llm, self.breaker, clock=self.clock)
 
-    def bind_sessions(self, is_live: Callable[[str], bool]) -> None:
+    def bind_sessions(
+        self,
+        is_live: Callable[[str], bool],
+        flow_of: Callable[[str], str | None] | None = None,
+    ) -> None:
         self._is_live = is_live
+        self._flow_of = flow_of
 
     def forget_session(self, sid: str) -> None:
         self._sessions.pop(sid, None)
@@ -390,6 +401,7 @@ class GuardChain:
             now=now,
             flags=self.control.flags(),
             sid=sid if action in _SESSION_ACTIONS else None,
+            flow_of=self._flow_of,
         )
         ctx.state = self._state_for(ctx.sid, now)
         for layer in self.layers:

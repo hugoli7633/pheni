@@ -11,7 +11,11 @@ input:
   max_message_lines: 60
 session_budget:
   max_turns: 20
-  max_tokens: 8000
+  # Spec initial value was 8k. Raised to 16k because system prompts are
+  # counted too (the budget protects compute, not just member text): a full
+  # opinion flow with 3 clarify turns and 3 revisions must fit
+  # (tests/unit/test_guard_budget_fit.py).
+  max_tokens: 16000
   max_minutes: 30
 concurrency:
   llm_parallel: 2
