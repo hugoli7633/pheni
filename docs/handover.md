@@ -255,7 +255,7 @@ launchctl kickstart -k gui/$(id -u)/com.pheni.caddy
 
 ### 4.7 日志
 
-`__DATA_DIR__/logs/` 下有 `app.log`、`app-error.log`、`caddy.log`。日志只含
+`$PHENI_DATA_DIR/logs/` 下有 `app.log`、`app-error.log`、`caddy.log`。日志只含
 事件类型、耗时、错误码，不含对话内容和客户端 IP（隐私约束 3）。需要手工偶尔轮转。
 
 ---
@@ -325,4 +325,4 @@ Funnel 公网 URL 会返回 Tailscale 错误（或无响应），直到有人解
 - `pheni draft` 的接入方式（API vs 手动粘贴）。
 - Mac mini 的内存和芯片 → 本地模型规模（需实测，PROJECT_SPEC §12）。
 - 访问码的更换周期和发放方式。
-- 对话语言最终定为中文 / 日文 / 双语（目前日中双语可用，默认 `PHENI_LANG=ja`）。
+- 对话语言已定：日中双语，社员在页面上自选；`PHENI_LANG` 只决定默认显示语言（默认 `ja`）。
