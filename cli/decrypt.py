@@ -10,8 +10,13 @@ Privacy rules this module follows:
 * The identity file must be private (``mode & 0o077 == 0``); refuse otherwise.
 * File contents are only ever echoed through validated payloads. Error
   messages name *files*, never their contents, and never the identity's.
-* Outputs (``submissions.jsonl`` + ``summary.txt``) are written mode 0600
-  into a mode 0700 folder.
+* Outputs (``submissions.jsonl`` + ``summary.txt`` + ``sources.json``) are
+  written mode 0600 into a mode 0700 folder, never inside a git working tree
+  (plaintext must not land in a repository).
+* ``sources.json`` maps each record's local id (:func:`record_id`) to the
+  ``.age`` file name(s) it came from, so ``pheni feedback done`` can name the
+  ciphertext to delete from Drive. It is a separate file so the shared-able
+  outputs (``submissions.jsonl``, reports) never carry file names.
 
 Exit codes: 0 all files ok, 1 at least one file failed to decrypt/validate,
 2 usage/data error (bad identity mode, missing input, non-empty --out).
@@ -20,6 +25,7 @@ Exit codes: 0 all files ok, 1 at least one file failed to decrypt/validate,
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -43,6 +49,19 @@ LANGS = {"ja", "zh"}
 
 DIR_MODE = 0o700
 FILE_MODE = 0o600
+SOURCES = "sources.json"
+RECORD_ID_LEN = 8
+
+
+def record_id(record: dict[str, Any]) -> str:
+    """Stable short local id for one record (hash prefix; reveals nothing)."""
+    canonical = json.dumps(record, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:RECORD_ID_LEN]
+
+
+def inside_git_tree(path: Path) -> bool:
+    """True when ``path`` (or any parent) sits in a git working tree."""
+    return any((parent / ".git").exists() for parent in path.resolve().parents)
 
 
 def _fail(msg: str) -> int:
@@ -157,7 +176,12 @@ def _prepare_out_dir(raw: str | None) -> Path:
     """The --out folder (must not exist or be empty) or a fresh 0700 temp dir."""
     if raw is None:
         return Path(tempfile.mkdtemp(prefix="pheni-decrypt-", dir=None))
-    out = Path(raw)
+    out = Path(raw).expanduser()
+    if inside_git_tree(out):
+        raise ValueError(
+            f"refusing --out inside a git working tree: {out}\n"
+            "plaintext summaries must stay outside any repository"
+        )
     if out.exists():
         if not out.is_dir():
             raise ValueError(f"--out exists and is not a directory: {out}")
@@ -176,7 +200,16 @@ def _create_private(path: Path) -> TextIO:
     return os.fdopen(fd, "w", encoding="utf-8")
 
 
-def _write_outputs(out_dir: Path, records: list[dict[str, Any]], failed: list[str]) -> None:
+def _write_outputs(
+    out_dir: Path, records: list[dict[str, Any]], failed: list[str], sources: list[str]
+) -> None:
+    source_map: dict[str, list[str]] = {}
+    for record, name in zip(records, sources, strict=True):
+        source_map.setdefault(record_id(record), []).append(name)
+    with _create_private(out_dir / SOURCES) as f:
+        json.dump({k: sorted(v) for k, v in sorted(source_map.items())}, f, indent=1)
+        f.write("\n")
+
     records.sort(key=lambda r: (r["date"], r["ticket"]))
     jsonl = out_dir / "submissions.jsonl"
     with _create_private(jsonl) as f:
@@ -213,17 +246,19 @@ def _cmd_decrypt(args: argparse.Namespace) -> int:
 
     files = sorted(in_dir.glob("*.age"))
     records: list[dict[str, Any]] = []
+    sources: list[str] = []
     failed: list[str] = []
     for path in files:
         try:
             records.append(_decrypt_file(path, identities))
+            sources.append(path.name)
         except Exception as e:  # noqa: BLE001 - any per-file failure is "skip and count"
             # Report by file name only: the reason is a category, never content.
             reason = str(e) if isinstance(e, ValueError) else type(e).__name__
             failed.append(path.name)
             print(f"failed: {path.name} ({reason})", file=sys.stderr, flush=True)
 
-    _write_outputs(out_dir, records, failed)
+    _write_outputs(out_dir, records, failed, sources)
     print(f"decrypted {len(records)} of {len(files)} file(s)", flush=True)
     print(f"output folder: {out_dir}", flush=True)
     print("Reminder: delete this output folder when you are done.", flush=True)
@@ -251,6 +286,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     parser.add_argument(
         "--out",
         default=None,
-        help="output folder; must not exist or be empty (default: a fresh private temp dir)",
+        help="output folder outside any git working tree; must not exist or be empty "
+        "(default: a fresh private temp dir)",
     )
     parser.set_defaults(func=_cmd_decrypt)

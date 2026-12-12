@@ -145,18 +145,22 @@ call rclone.
 
 ```sh
 # 1. Sync the encrypted summaries (your own rclone setup):
-#    rclone sync gdrive:pheni-outbox ./inbox
+#    rclone sync gdrive:pheni-outbox ~/pheni-work/inbox   (outside the repo)
 # 2. The identity file must be private (owner-only), or the command refuses:
 chmod 600 ~/.config/pheni/age-identity.key
 # 3. Decrypt into a fresh private temp directory (printed at the end):
-pheni decrypt --in ./inbox --identity ~/.config/pheni/age-identity.key
+pheni decrypt --in ~/pheni-work/inbox --identity ~/.config/pheni/age-identity.key
 #    ... or choose the folder yourself (it must not exist or be empty):
-pheni decrypt --in ./inbox --identity ~/.config/pheni/age-identity.key --out ./decrypted
+pheni decrypt --in ~/pheni-work/inbox --identity ~/.config/pheni/age-identity.key \
+  --out ~/pheni-work/decrypted   # must be outside any git working tree
 ```
 
 Output: `submissions.jsonl` (one confirmed summary per line, sorted by date
 then ticket) plus `summary.txt` (counts per kind / category / lang /
-degraded). Both are written mode 0600 into a mode 0700 folder. A file that
+degraded) and `sources.json` (record id → the `.age` file names it came
+from, so `pheni feedback done` can name the Drive file to delete; local use
+only, never share it). All are written mode 0600 into a mode 0700 folder,
+and `--out` inside a git working tree is refused. A file that
 fails to decrypt or fails schema validation (versions 1 and 2) is reported
 by file name only, counted, and skipped. When done, **delete the output
 folder** — it holds plaintext summaries.
@@ -179,8 +183,8 @@ LLM-anonymised) submissions are marked in the report so you review them
 first.
 
 ```sh
-pheni summarize --in ./decrypted                 # -> ./decrypted/summary_report.md
-pheni summarize --in ./decrypted --kind feedback --lang zh --out ./report.md
+pheni summarize --in ~/pheni-work/decrypted      # -> <in>/summary_report.md
+pheni summarize --in ~/pheni-work/decrypted --kind feedback --lang zh --out ~/pheni-work/report.md
 ```
 
 `--out` defaults to `<in>/summary_report.md` and is created mode 0600 with
@@ -196,17 +200,17 @@ local task brief for a coding agent (PROJECT_SPEC §8). Full walkthrough (in
 Chinese): [docs/feedback-flow.md](docs/feedback-flow.md).
 
 ```sh
-pheni feedback list ./decrypted                  # id, date, first line (opinions skipped)
-pheni feedback brief ./decrypted <id> [--out FILE]
-pheni feedback done ./decrypted <id> [--yes]     # delete after handling (§6)
+pheni feedback list ~/pheni-work/decrypted                  # id, date, first line (opinions skipped)
+pheni feedback brief ~/pheni-work/decrypted <id> [--out FILE]
+pheni feedback done ~/pheni-work/decrypted <id> [--yes]     # delete after handling (§6)
 ```
 
 The brief (mode 0600, `O_EXCL`, refused inside a git working tree) holds the
 feedback text, the rules the agent must follow and a PR template. **The
 feedback text must never go into the public repo** — issues, PR bodies and
 commits refer to it only as "member feedback". `done` removes the record from
-`submissions.jsonl` and the default brief; also delete the encrypted original
-on Google Drive. Exit codes: 0 ok, 1 `done` cancelled, 2 usage/data error.
+`submissions.jsonl` and the default brief, and prints the `.age` file name to
+delete from Google Drive (from `sources.json`). Exit codes: 0 ok, 1 `done` cancelled, 2 usage/data error.
 
 ### `pheni ticket` — statuses against the ticket index
 

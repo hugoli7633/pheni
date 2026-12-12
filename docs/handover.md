@@ -85,31 +85,35 @@ eval "$(uv run python scripts/dev_keygen.py)"
 ### 第 1 步：解密
 
 服务器只写加密文件到 `{$PHENI_DATA_DIR}/outbox/*.age`。先用你自己配置的 rclone
-把密文同步到本地（`pheni decrypt` 不会调用 rclone）：
+把密文同步到本地（`pheni decrypt` 不会调用 rclone）。工作目录放在**仓库之外**（下面用
+`~/pheni-work`）；`pheni decrypt` 拒绝把明文写进 git 工作区：
 
 ```sh
 # 1. 同步（你自己的 rclone 配置，示例）：
-rclone sync gdrive:pheni-outbox ./inbox
+mkdir -p ~/pheni-work && chmod 700 ~/pheni-work
+rclone sync gdrive:pheni-outbox ~/pheni-work/inbox
 
 # 2. 私钥文件必须 0600，否则命令拒绝执行：
 chmod 600 ~/.config/pheni/age-identity.key
 
 # 3. 解密到一个全新的私有临时目录（结束时打印路径）：
-uv run pheni decrypt --in ./inbox --identity ~/.config/pheni/age-identity.key
+uv run pheni decrypt --in ~/pheni-work/inbox --identity ~/.config/pheni/age-identity.key
 #    或自己指定输出目录（必须不存在或为空）：
-uv run pheni decrypt --in ./inbox --identity ~/.config/pheni/age-identity.key --out ./decrypted
+uv run pheni decrypt --in ~/pheni-work/inbox --identity ~/.config/pheni/age-identity.key \
+  --out ~/pheni-work/decrypted
 ```
 
-输出 `submissions.jsonl`（每条已确认摘要一行）和 `summary.txt`（按种类/分类/语言/
-降级方式的计数），都是 0600 权限，放在 0700 权限的目录里。**用完删除输出目录**——
+输出 `submissions.jsonl`（每条已确认摘要一行）、`summary.txt`（按种类/分类/语言/
+降级方式的计数）和 `sources.json`（每条记录来自哪个 `.age` 文件，只在本机使用），都是 0600 权限，放在 0700 权限的目录里。**用完删除输出目录**——
 里面有明文摘要。退出码：0 全部成功，1 至少一个文件失败，2 用法错误。
 
 ### 第 2 步：汇总（本地 LLM 聚类）
 
 ```sh
-uv run pheni summarize --in ./decrypted                 # -> ./decrypted/summary_report.md
+uv run pheni summarize --in ~/pheni-work/decrypted      # -> ~/pheni-work/decrypted/summary_report.md
 # 反馈类 / 中文 / 指定输出：
-uv run pheni summarize --in ./decrypted --kind feedback --lang zh --out ./report.md
+uv run pheni summarize --in ~/pheni-work/decrypted --kind feedback --lang zh \
+  --out ~/pheni-work/report.md
 ```
 
 读取第 1 步的 `submissions.jsonl`，用**本地** LLM（与聊天服务相同的

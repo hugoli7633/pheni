@@ -29,17 +29,17 @@ Exit codes: 0 ok, 1 ``done`` cancelled at the prompt, 2 usage/data error.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import sys
 from pathlib import Path
 from typing import Any
 
+from cli.decrypt import SOURCES, inside_git_tree
+from cli.decrypt import record_id as local_id
 from cli.summarize import load_submissions
 
 FILE_MODE = 0o600
-ID_LEN = 8
 FIRST_LINE_MAX = 60
 SUBMISSIONS = "submissions.jsonl"
 
@@ -47,12 +47,6 @@ SUBMISSIONS = "submissions.jsonl"
 def _fail(msg: str) -> int:
     print(msg, file=sys.stderr, flush=True)
     return 2
-
-
-def local_id(record: dict[str, Any]) -> str:
-    """Stable short id for one record (hash prefix; reveals nothing)."""
-    canonical = json.dumps(record, ensure_ascii=False, sort_keys=True)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:ID_LEN]
 
 
 def _first_line(text: str) -> str:
@@ -83,8 +77,17 @@ def _find(records: list[dict[str, Any]], wanted: str) -> dict[str, Any] | None:
     return None
 
 
-def _inside_git_tree(path: Path) -> bool:
-    return any((parent / ".git").exists() for parent in path.resolve().parents)
+def source_files(decrypted_dir: Path, fid: str) -> list[str] | None:
+    """The ``.age`` file names ``pheni decrypt`` recorded for ``fid``, or
+    None when ``sources.json`` is missing or unreadable (older decrypt runs)."""
+    try:
+        data = json.loads((decrypted_dir / SOURCES).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    names = data.get(fid) if isinstance(data, dict) else None
+    if not isinstance(names, list):
+        return None
+    return [n for n in names if isinstance(n, str)]
 
 
 def default_brief_path(decrypted_dir: Path, fid: str) -> Path:
@@ -222,7 +225,7 @@ def _cmd_brief(args: argparse.Namespace) -> int:
         return _fail(f"no feedback record with id {args.id} (see `pheni feedback list`)")
     fid = local_id(record)
     out = Path(args.out) if args.out else default_brief_path(Path(args.decrypted_dir), fid)
-    if _inside_git_tree(out):
+    if inside_git_tree(out):
         return _fail(
             f"refusing to write the brief inside a git working tree: {out}\n"
             "the brief holds member text; keep it outside the repository (use --out)"
@@ -293,12 +296,23 @@ def _cmd_done(args: argparse.Namespace) -> int:
         brief.unlink()
         print(f"deleted brief: {brief}", flush=True)
     print(f"deleted feedback {fid} ({removed} record(s)) from {path}", flush=True)
+    names = source_files(Path(args.decrypted_dir), fid)
+    if names:
+        print("Delete from Google Drive (and your local inbox copy):", flush=True)
+        print("请从 Google Drive（以及本地 inbox 副本）删除：", flush=True)
+        for name in names:
+            print(f"  {name}", flush=True)
+    else:
+        print(
+            f"(no {SOURCES} entry for {fid}: find the encrypted original on Drive by hand)",
+            flush=True,
+        )
     print(
-        "Also delete: any brief written elsewhere with --out, and the encrypted "
-        "original on Google Drive (PROJECT_SPEC §6: feedback is deleted after handling).",
+        "Also delete any brief written elsewhere with --out "
+        "(PROJECT_SPEC §6: feedback is deleted after handling).",
         flush=True,
     )
-    print("提醒：另外删除用 --out 写到别处的简报，以及 Google Drive 上对应的加密原件。", flush=True)
+    print("提醒：另外删除用 --out 写到别处的简报。", flush=True)
     return 0
 
 
