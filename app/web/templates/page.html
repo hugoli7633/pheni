@@ -13,6 +13,7 @@
 <script src="/static/app.js" defer></script>
 </head>
 <body>
+{% include "_announcements.html" %}
 {% if dev_banner %}
 <div class="dev-banner" role="note"><strong>DEV</strong> {{ t.dev_banner }}</div>
 {% endif %}

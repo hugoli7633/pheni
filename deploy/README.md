@@ -2,10 +2,67 @@
 
 | Dir | Contents | Phase |
 |---|---|---|
-| `caddy/` | `Caddyfile` (no access log) and the static `maintenance.html` | P0 skeleton, P2 full |
+| `caddy/` | `Caddyfile` (no access log) + static bilingual `maintenance.html` / `maintenance_info.html` | P2 |
 | `macos/` | launchd plist for the app, Tailscale Funnel notes | P1/P2 |
 | `linux/` | systemd unit / docker compose | P2 |
 
 Deployment is manual and goes through PR + CI + human review (see CLAUDE.md).
 Agents never deploy. Set `PHENI_COMMIT_SHA` to the deployed commit so the page
-footer shows it.
+footer shows it (also set it for the Caddy process so the maintenance page can
+show it too).
+
+## Maintenance mode (Caddy)
+
+The reverse proxy serves `deploy/caddy/maintenance.html` (bilingual, self-contained,
+**503**) for **every path** when either:
+
+- the flag file `{$PHENI_DATA_DIR}/maintenance.flag` exists, or
+- the app answers `502` / `503` / `504` (it is down or restarting), so the page
+  still shows while the app process is dead.
+
+### Toggling maintenance
+
+```sh
+# Enter maintenance mode (the flag file's content is ignored).
+mkdir -p "${PHENI_DATA_DIR:-/srv/pheni/data}"
+touch "${PHENI_DATA_DIR:-/srv/pheni/data}/maintenance.flag"
+
+# Leave maintenance mode.
+rm "${PHENI_DATA_DIR:-/srv/pheni/data}/maintenance.flag"
+```
+
+No Caddy restart is needed: the flag is checked on every request.
+
+### Recovery time and contact
+
+Edit `deploy/caddy/maintenance_info.html` (a small file injected into the page on
+every request). Fill in the two dashed `.placeholder` blocks: the expected recovery
+time and the alternative contact. No restart needed either.
+
+### Environment variables read by the Caddyfile
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PHENI_HTTP_PORT` | `8088` | port Caddy listens on (8080 is taken by the local LLM proxy on dev machines) |
+| `PHENI_APP_UPSTREAM` | `127.0.0.1:8000` | app to reverse-proxy to |
+| `PHENI_DATA_DIR` | `/srv/pheni/data` | directory holding `maintenance.flag` |
+| `PHENI_CADDY_ROOT` | `/srv/pheni/deploy/caddy` | directory with the maintenance pages |
+| `PHENI_COMMIT_SHA` | unset | shown in the maintenance page footer |
+
+### Checking the config
+
+```sh
+caddy validate --config deploy/caddy/Caddyfile --adapter caddyfile
+```
+
+`tests/unit/test_caddy_config.py` runs this automatically when a `caddy` binary is
+on PATH (it skips with a reason otherwise).
+
+### Privacy notes
+
+- There is deliberately **no `log` directive**: Caddy writes no per-request access
+  log, so client IPs and request bodies never reach disk (privacy constraint 3;
+  `tests/privacy/test_repo_hygiene.py` enforces this).
+- Caddy sets **no CSP** and no other security header on proxied app responses —
+  the app sets its own (`app/web/main.py`). Headers are added to the maintenance
+  page only, which Caddy serves without the app involved.

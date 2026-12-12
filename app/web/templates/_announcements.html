@@ -1,0 +1,16 @@
+{# Banner announcements (config/announcements.yaml -> app/web/announcements.py).
+   Text is autoescaped here -- never add |safe. The announcements_active global
+   is registered by announcements.register(templates.env) in app/web/main.py;
+   the is-defined guard keeps pages working if it is ever removed. #}
+{% if announcements_active is defined %}
+{% set items = announcements_active(lang) %}
+{% if items %}
+{# Styles live in app/web/static/app.css: the app CSP allows style-src 'self'
+   only, so an inline style block here would be blocked by the browser. #}
+<div class="announcements" aria-label="{{ t.announcements.region }}">
+{% for level, text in items %}
+<div class="announcement announcement-{{ level }}" role="{{ 'alert' if level == 'critical' else 'status' }}">{{ text }}</div>
+{% endfor %}
+</div>
+{% endif %}
+{% endif %}

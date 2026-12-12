@@ -158,3 +158,6 @@ service_status:
 footer:
   commit: 現在のバージョン
   source_note: このページのコードとプロンプトはすべて公開されています。
+
+announcements:
+  region: サービスからのお知らせ

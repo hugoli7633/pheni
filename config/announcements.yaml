@@ -1,6 +1,21 @@
-# Banner announcements (PROJECT_SPEC.md section 5, loaded from P2 on).
-# - text: "..."
-#   level: info | warning
-#   start: 2026-12-01T00:00:00+09:00
-#   end:   2026-12-31T23:59:59+09:00
+# Banner announcements shown at the top of every page (PROJECT_SPEC.md §5).
+# Loaded by app/web/announcements.py, which re-reads this file automatically
+# when it changes (at most once per 10 s). Keep the list empty for no banner.
+#
+# Each item needs:
+#   id                  unique slug, [a-z0-9_-], e.g. maintenance-2026-01
+#   level               info | warning | critical (critical uses role="alert")
+#   starts_at / ends_at ISO 8601 timestamps WITH timezone; the item shows
+#                       while starts_at <= now < ends_at
+#   text_ja / text_zh   banner text per language; if one is empty the other
+#                       language's text is shown instead
+#
+# Example:
+# announcements:
+#   - id: maintenance-window
+#     level: warning
+#     starts_at: 2026-06-01T02:00:00+09:00
+#     ends_at: 2026-06-01T04:00:00+09:00
+#     text_ja: 「6/1 2:00–4:00 (JST) にメンテナンス予定です」
+#     text_zh: 「6/1 2:00–4:00 (UTC+9) 进行维护」
 announcements: []

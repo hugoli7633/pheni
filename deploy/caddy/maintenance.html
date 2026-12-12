@@ -1,13 +1,87 @@
 <!doctype html>
-<html lang="zh">
+<!--
+  Maintenance page, served by Caddy itself (deploy/caddy/Caddyfile) while
+  {$PHENI_DATA_DIR}/maintenance.flag exists or the app answers 502/503/504,
+  so it still shows while the app process is down.
+
+  Self-contained: inline CSS, no JavaScript, no external resources.
+  Bilingual: Japanese + Simplified Chinese on one page.
+
+  The expected-recovery-time and alternative-contact lines live in the small
+  sibling file maintenance_info.html and are injected on every request via the
+  Caddy `templates` handler (the include directive below).
+  Edit that file to change them; see deploy/README.md.
+-->
+<html lang="ja">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>フェニ酱 · 维护中</title>
-<style>body{font-family:system-ui,sans-serif;max-width:40rem;margin:2rem auto;padding:0 1rem;line-height:1.6}</style>
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>フェニ酱：メンテナンス中 / 维护中</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, "Hiragino Kaku Gothic ProN", "Noto Sans JP",
+      "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    line-height: 1.75;
+    color: #1c1c1e;
+    background: #f7f7f4;
+  }
+  @media (prefers-color-scheme: dark) {
+    body { color: #e6e6e2; background: #17171b; }
+    .card { background: #202027; border-color: #34343e; }
+    .sub, footer { color: #a3a3ad; }
+    .placeholder { color: #b9b9c2; border-color: #55555f; }
+  }
+  main { max-width: 38rem; margin: 0 auto; padding: 3rem 1.25rem 4rem; }
+  .card {
+    background: #ffffff;
+    border: 1px solid #e2e2dc;
+    border-radius: 0.75rem;
+    padding: 1.5rem 1.25rem;
+  }
+  h1 { font-size: 1.35rem; margin: 0 0 0.25rem; }
+  .zh { margin-top: 0; }
+  .sub { color: #55555c; margin: 0 0 1.25rem; }
+  h2 { font-size: 1.05rem; margin: 1.5rem 0 0.5rem; }
+  dl { margin: 0; }
+  dt { font-weight: 600; margin-top: 0.75rem; }
+  dd { margin: 0.25rem 0 0; }
+  .placeholder {
+    color: #6b6b74;
+    border: 1px dashed #9a9aa4;
+    border-radius: 0.5rem;
+    padding: 0.5rem 0.75rem;
+  }
+  footer { margin-top: 2rem; font-size: 0.8rem; color: #6b6b74; }
+  code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+</style>
 </head>
 <body>
-<h1>フェニ酱 正在维护</h1>
-<p>服务暂时不可用，请稍后再来。预计恢复时间和替代联系方式会在这里公布（P2）。</p>
+<main>
+<div class="card">
+  <h1 lang="ja">ただいまメンテナンス中です</h1>
+  <p class="zh" lang="zh">系统正在维护中，请稍后再访问。</p>
+  <p class="sub">
+    <span lang="ja">このページはリバースプロキシが直接提供しています。アプリは一時停止中です。</span><br>
+    <span lang="zh">本页面由反向代理直接提供，应用进程已暂停。</span>
+  </p>
+
+  <h2>
+    <span lang="ja">復旧予定・お問い合わせ</span> /
+    <span lang="zh">预计恢复时间与联系方式</span>
+  </h2>
+  {{ include "maintenance_info.html" }}
+
+  <footer>
+    フェニ酱 / pheni ·
+    <span lang="zh">维护页面由 Caddy 提供</span> ·
+    commit <code>{{ env "PHENI_COMMIT_SHA" | default "unknown" }}</code>
+  </footer>
+</div>
+</main>
 </body>
 </html>
