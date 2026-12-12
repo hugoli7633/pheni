@@ -4,6 +4,10 @@
   SameSite=Strict, Secure (configurable for plain-HTTP localhost), Path=/,
   no Max-Age (a browser-session cookie; the server forgets the session after
   idle / max-age anyway).
+* The optional language cookie carries only "ja" or "zh": it is set when
+  the member presses the language switch on the start page, so the choice
+  survives a reload before a session exists. Same attributes as the session
+  cookie (browser-session only, no Max-Age). It holds nothing else.
 * Every POST must (a) not come from another site according to the browser's
   Origin / Sec-Fetch-Site headers, and (b) carry a CSRF token in the form:
   HMAC(process key, session id) for an existing session, or a short-lived
@@ -24,6 +28,7 @@ from fastapi import Request
 from fastapi.responses import Response
 
 SESSION_COOKIE = "pheni_sid"
+LANG_COOKIE = "pheni_lang"
 CSRF_FIELD = "csrf"
 START_TOKEN_TTL_S = 2 * 60 * 60
 _SAFE_FETCH_SITES = {"same-origin", "none"}
@@ -91,4 +96,14 @@ def set_session_cookie(response: Response, sid: str, *, secure: bool) -> None:
 def clear_session_cookie(response: Response, *, secure: bool) -> None:
     response.delete_cookie(
         SESSION_COOKIE, httponly=True, secure=secure, samesite="strict", path="/"
+    )
+
+
+def set_lang_cookie(
+    response: Response, lang: str, *, allowed: tuple[str, ...], secure: bool
+) -> None:
+    if lang not in allowed:  # never echo anything else into a cookie
+        raise ValueError("unsupported language")
+    response.set_cookie(
+        LANG_COOKIE, lang, httponly=True, secure=secure, samesite="strict", path="/"
     )

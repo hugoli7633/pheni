@@ -19,7 +19,7 @@ from typing import Literal, Protocol
 from fastapi import Request
 
 # What the member is trying to do; lets the guard budget per action.
-Action = Literal["start", "message", "static_form", "confirm", "ticket", "abandon"]
+Action = Literal["start", "lang", "message", "static_form", "confirm", "ticket", "abandon"]
 
 
 @dataclass(frozen=True)

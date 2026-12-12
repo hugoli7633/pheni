@@ -707,7 +707,7 @@ def test_submit_hook_never_receives_raw_text():
     [sub] = hook.submissions
     found = strings(sub) + strings(hook)
     assert not [s for s in found if MARKER in s]
-    assert set(vars(sub)) == {"kind", "summary", "category", "degraded"}
+    assert set(vars(sub)) == {"kind", "summary", "category", "degraded", "lang"}
     assert sub.summary == SUMMARY2  # exactly the confirmed text
     assert MARKER not in repr(sub)
 
@@ -820,3 +820,154 @@ def test_build_engine_from_settings():
     )
     assert "other" in engine.categories
     assert engine.categories.label("hours") == "労働時間"
+    assert engine.languages == ("ja", "zh") and engine.default_lang == "ja"
+    assert engine.categories_for("zh").label("hours") == "劳动时间"
+    zh_default = build_engine(
+        Settings(lang="zh"), InMemorySessionStore(), llm=None, submit_hook=InMemorySubmitHook()
+    )
+    assert zh_default.default_lang == "zh"
+    assert zh_default.start()[1].lang == "zh"
+
+
+# ------------------------------------------------------------------ language
+
+ZH_RAW = "我们组长每周五都要求大家加班 raw-marker-zh01"
+ZH_SUMMARY = "某部门的上司经常要求加班。"
+ZH_SUMMARY2 = "某部门存在被要求加班的情况。"
+
+
+def make_bilingual(llm: FakeLLM | None) -> tuple[TaskEngine, InMemorySubmitHook]:
+    hook = InMemorySubmitHook()
+    engine = build_engine(
+        Settings(lang="ja"), InMemorySessionStore(), llm=llm, submit_hook=hook, status_lookup=hook
+    )
+    return engine, hook
+
+
+def test_session_language_selects_prompts_and_travels_with_submission():
+    llm = FakeLLM(
+        clarify=[ask("大概多久发生一次？"), ENOUGH],
+        categorize=[CAT],
+        anonymize=[{"summary": ZH_SUMMARY}, {"summary": ZH_SUMMARY2}],
+    )
+    engine, hook = make_bilingual(llm)
+    prompts = PromptLoader()
+
+    async def go():
+        sid, reply = engine.start("zh")
+        assert reply.lang == "zh"
+        reply = await engine.handle(sid, ChooseEntry("opinion"))
+        assert reply.lang == "zh"
+        await engine.handle(sid, MemberMessage(ZH_RAW))
+        reply = await engine.handle(sid, MemberMessage("每周一次"))
+        assert reply.view == View.CONFIRM_SUMMARY and reply.summary == ZH_SUMMARY
+        reply = await engine.handle(sid, ConfirmDecision("revise", "再短一点"))
+        assert reply.summary == ZH_SUMMARY2 and reply.lang == "zh"
+        assert engine.view(sid).lang == "zh"
+        return await engine.handle(sid, ConfirmDecision("confirm"))
+
+    reply = run(go())
+    assert reply.view == View.TICKET_ISSUED and reply.lang == "zh"
+    assert llm.names() == ["clarify", "clarify", "categorize", "anonymize", "anonymize"]
+    for name, messages in llm.calls:
+        system = messages[0]["content"]
+        if name == "categorize":
+            assert system.startswith(prompts.load("categorize", "zh").split("{{categories}}")[0])
+            assert "- hours: 劳动时间" in system and "労働時間" not in system
+        else:
+            assert system == prompts.load(name, "zh")
+    (sub,) = hook.submissions
+    assert sub.lang == "zh" and sub.summary == ZH_SUMMARY2
+
+
+def test_default_and_unknown_language_fall_back_to_default():
+    llm = FakeLLM(clarify=[ENOUGH], categorize=[CAT], anonymize=[ANON])
+    engine, hook = make_bilingual(llm)
+
+    async def go(lang):
+        sid, reply = engine.start(lang)
+        await engine.handle(sid, ChooseEntry("opinion"))
+        await engine.handle(sid, MemberMessage(RAW))
+        await engine.handle(sid, ConfirmDecision("confirm"))
+        return reply
+
+    assert run(go(None)).lang == "ja"
+    assert run(go("en")).lang == "ja"
+    assert run(go("../zh")).lang == "ja"
+    assert [s.lang for s in hook.submissions] == ["ja", "ja", "ja"]
+    prompts = PromptLoader()
+    assert all(
+        m[0]["content"] == prompts.load("anonymize", "ja") for n, m in llm.calls if n == "anonymize"
+    )
+
+
+def test_two_sessions_in_different_languages_do_not_mix():
+    llm = FakeLLM(clarify=[ENOUGH], categorize=[CAT], anonymize=[ANON])
+    engine, hook = make_bilingual(llm)
+
+    async def go():
+        ja, _ = engine.start("ja")
+        zh, _ = engine.start("zh")
+        for sid in (ja, zh):
+            await engine.handle(sid, ChooseEntry("feedback"))
+        await engine.handle(zh, MemberMessage(ZH_RAW))
+        await engine.handle(ja, MemberMessage(RAW))
+        await engine.handle(zh, ConfirmDecision("confirm"))
+        await engine.handle(ja, ConfirmDecision("confirm"))
+
+    run(go())
+    prompts = PromptLoader()
+    systems = [m[0]["content"] for _, m in llm.calls]
+    assert systems == [prompts.load("anonymize", "zh"), prompts.load("anonymize", "ja")]
+    assert [s.lang for s in hook.submissions] == ["zh", "ja"]
+
+
+def test_degraded_session_keeps_language():
+    engine, hook = make_bilingual(None)
+
+    async def go():
+        sid, _ = engine.start("zh")
+        await engine.handle(sid, ChooseEntry("opinion"))
+        reply = await engine.handle(sid, MemberMessage(ZH_RAW))
+        assert reply.view == View.STATIC_FORM and reply.lang == "zh"
+        await engine.handle(sid, StaticFormInput("职场加班多。", "hours"))
+        return await engine.handle(sid, ConfirmDecision("confirm"))
+
+    assert run(go()).lang == "zh"
+    assert hook.submissions[0].lang == "zh" and hook.submissions[0].degraded
+
+
+def test_engine_rejects_inconsistent_language_setup(tmp_path):
+    from app.task.categories import Categories, Category
+
+    ja = load_categories(lang="ja")
+    odd = Categories(items=(Category("other", "其他"),))
+    with pytest.raises(ValueError):
+        TaskEngine(
+            InMemorySessionStore(),
+            llm=None,
+            prompts=PromptLoader(),
+            categories={"ja": ja, "zh": odd},
+            submit_hook=InMemorySubmitHook(),
+        )
+    with pytest.raises(ValueError):
+        TaskEngine(
+            InMemorySessionStore(),
+            llm=None,
+            prompts=PromptLoader(lang="zh"),
+            categories={"ja": ja},
+            submit_hook=InMemorySubmitHook(),
+        )
+    # A language without its own prompts fails at startup, not mid-conversation.
+    for name in ("clarify", "categorize", "anonymize"):
+        (tmp_path / f"{name}.md").write_text(f"ja {name} JSON", encoding="utf-8")
+    from app.task.prompts import PromptNotFound
+
+    with pytest.raises(PromptNotFound):
+        TaskEngine(
+            InMemorySessionStore(),
+            llm=None,
+            prompts=PromptLoader(tmp_path),
+            categories={"ja": ja, "zh": load_categories(lang="zh")},
+            submit_hook=InMemorySubmitHook(),
+        )

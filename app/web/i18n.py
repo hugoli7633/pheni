@@ -1,11 +1,13 @@
 """UI text, one YAML file per language under app/web/locales/.
 
-ja.yaml is the complete base; another language file only needs the keys it
-translates, the rest falls back to Japanese.
+ja.yaml is the base. Every supported language (app.config.SUPPORTED_LANGS)
+has a complete file with exactly the same keys and placeholders (enforced by
+tests/unit/test_web_static.py); merging over ja.yaml is only a safety net.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -43,3 +45,33 @@ def load_locale(lang: str = BASE_LANG) -> dict[str, Any]:
         return base
     over = _read(lang)
     return base if over is None else _merge(base, over)
+
+
+def negotiate_lang(header: str | None, supported: Sequence[str], default: str) -> str:
+    """Pick a supported language from an Accept-Language header.
+
+    Only the primary subtag counts ("zh-TW" -> "zh", "ja-JP" -> "ja"). The
+    highest q wins; ties go to the earlier entry. Anything unclear -> default.
+    """
+    if not header or len(header) > 512:
+        return default
+    best: tuple[float, int, str] | None = None
+    for pos, part in enumerate(header.split(",")):
+        fields = part.strip().split(";")
+        primary = fields[0].strip().split("-", 1)[0].lower()
+        if primary not in supported:
+            continue
+        q = 1.0
+        for param in fields[1:]:
+            key, _, value = param.strip().partition("=")
+            if key.strip().lower() == "q":
+                try:
+                    q = float(value)
+                except ValueError:
+                    q = 0.0
+        if not 0.0 < q <= 1.0:
+            continue
+        cand = (-q, pos, primary)
+        if best is None or cand < best:
+            best = cand
+    return best[2] if best else default

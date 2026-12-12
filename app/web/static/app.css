@@ -82,6 +82,12 @@ button.primary { background: var(--accent); color: var(--accent-fg); border-colo
 button.secondary { background: transparent; }
 button[disabled] { opacity: .6; cursor: progress; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+body:lang(zh) { font-family: system-ui, -apple-system, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif; }
+.lang-switch { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 1rem 0 0; }
+.lang-switch .lang-switch-label { color: var(--muted); font-size: .92rem; }
+.lang-switch .lang-option { margin: 0; padding: .4rem 1rem; }
+.lang-switch .lang-option.current { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.lang-switch .hint { flex-basis: 100%; margin: 0; }
 .choices .choice { display: block; width: 100%; text-align: left; margin-top: 1rem; margin-bottom: .15rem; }
 .choices .hint { margin-top: 0; }
 .privacy { margin-top: 2rem; border-top: 1px solid var(--border); }

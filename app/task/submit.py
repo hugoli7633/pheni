@@ -26,6 +26,9 @@ class Submission:
     # True when the summary came from the static form (written by the member
     # without LLM anonymisation): the representative should review it first.
     degraded: bool = False
+    # Conversation language the member chose ("ja" / "zh"); the summary is
+    # written in it.
+    lang: str = "ja"
 
 
 class SubmitHook(Protocol):

@@ -3,6 +3,8 @@
 Routes (no conversation text ever goes into a URL, a cookie or a log):
 
     GET  /          current view of this browser's session, or the start page
+    POST /lang      language switch on the start page (日本語 / 中文); sets the
+                    language cookie ("ja"/"zh" only) and redirects to /
     POST /start     pick 意見 / 進捗 / フィードバック; creates the session + cookie
     POST /message   INTAKE / CLARIFY / FEEDBACK free text
     POST /form      degraded static form (member-written summary + category)
@@ -15,6 +17,12 @@ Every POST passes the Guard hook (:mod:`app.web.guard_hook`; P1 allows all),
 a same-origin check and a CSRF token before the task engine sees it. Without
 JavaScript the forms post normally and get a full page; with HTMX only
 ``<main>`` is swapped.
+
+Language: a live session renders in its own language (``Reply.lang``, chosen
+at /start). Without a session the page language is the language cookie if
+the member pressed the switch, else the browser's Accept-Language (ja / zh),
+else PHENI_LANG. The start form carries the shown language, so the session
+gets the language the member was looking at.
 """
 
 from __future__ import annotations
@@ -28,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
@@ -57,13 +65,15 @@ from app.task.machine import ROLE_ASSISTANT, ROLE_MEMBER
 from app.task.session_store import InMemorySessionStore
 from app.version import resolve_commit_hash, short
 from app.web.guard_hook import Action, AllowAll, Guard
-from app.web.i18n import load_locale
+from app.web.i18n import load_locale, negotiate_lang
 from app.web.security import (
     CSRF_FIELD,
+    LANG_COOKIE,
     SESSION_COOKIE,
     CsrfProtector,
     clear_session_cookie,
     same_origin,
+    set_lang_cookie,
     set_session_cookie,
 )
 
@@ -133,15 +143,38 @@ def create_app(
     guard = guard or AllowAll()
     csrf = csrf or CsrfProtector()
     secure = settings.web.cookie_secure
-    t = load_locale(settings.lang)
+    languages = engine.languages
+    locales = {lang: load_locale(lang) for lang in languages}
+    lang_choices = [
+        (lang, locales[lang]["lang_name"], locales[lang]["html_lang"]) for lang in languages
+    ]
     templates = Jinja2Templates(directory=str(WEB_DIR / "templates"))
     common: dict[str, Any] = {
-        "t": t,
         "commit_html": Markup(_commit_html(commit, settings.source_url)),  # noqa: S704 - escaped above
         "dev_banner": storage.dev_fake,
-        "categories": engine.categories.items,
         "limits": engine.limits,
+        "lang_choices": lang_choices,
     }
+
+    def request_lang(request: Request) -> str:
+        """Page language when there is no live session."""
+        cookie = request.cookies.get(LANG_COOKIE)
+        if cookie in languages:
+            return cookie
+        return negotiate_lang(
+            request.headers.get("accept-language"), languages, engine.default_lang
+        )
+
+    def current_lang(request: Request) -> str:
+        """The live session's language, else :func:`request_lang`."""
+        sid = request.cookies.get(SESSION_COOKIE)
+        if sid:
+            with contextlib.suppress(SessionNotFound):
+                return engine.view(sid).lang
+        return request_lang(request)
+
+    def errors(lang: str) -> dict[str, str]:
+        return locales[engine.pick_lang(lang)]["errors"]
 
     async def _sweeper() -> None:
         while True:
@@ -198,6 +231,7 @@ def create_app(
         request: Request,
         view: str,
         *,
+        lang: str,
         sid: str | None = None,
         reply: Reply | None = None,
         error: str | None = None,
@@ -213,8 +247,12 @@ def create_app(
                     for m in store.messages(sid)
                     if m.role in (ROLE_MEMBER, ROLE_ASSISTANT)
                 ]
+        lang = engine.pick_lang(lang)
         ctx = {
             **common,
+            "t": locales[lang],
+            "lang": lang,
+            "categories": engine.categories_for(lang).items,
             "view": view,
             "reply": reply,
             "flow": reply.flow.value if reply is not None and reply.flow else None,
@@ -235,6 +273,7 @@ def create_app(
     def render_start(
         request: Request,
         *,
+        lang: str | None = None,
         notice: str | None = None,
         error: str | None = None,
         status: int = 200,
@@ -244,6 +283,7 @@ def create_app(
         return render(
             request,
             View.CHOOSE_ENTRY.value,
+            lang=lang or request_lang(request),
             notice=notice,
             error=error,
             status=status,
@@ -257,20 +297,24 @@ def create_app(
             reply.state == State.ANONYMIZE and not reply.degraded
         ):
             view = "processing"
-        error = t["errors"].get(reply.error.value) if reply.error else None
+        error = errors(reply.lang).get(reply.error.value) if reply.error else None
         if reply.ended:
             return render(
                 request,
                 view,
+                lang=reply.lang,
                 reply=reply,
                 error=error,
                 cookie=lambda r: clear_session_cookie(r, secure=secure),
             )
-        return render(request, view, sid=sid, reply=reply, error=error)
+        return render(request, view, lang=reply.lang, sid=sid, reply=reply, error=error)
 
     def expired(request: Request) -> Response:
         log_event(logger, "web.session_missing")
-        return render_start(request, notice=t["expired"]["notice"], clear_cookie=True)
+        lang = request_lang(request)
+        return render_start(
+            request, lang=lang, notice=locales[lang]["expired"]["notice"], clear_cookie=True
+        )
 
     # ------------------------------------------------------------ input
 
@@ -296,11 +340,15 @@ def create_app(
             code = decision.error_code or "WEB_BAD_REQUEST"
             log_event(logger, "web.guard_rejected", error_code=code)
             return form, render_start(
-                request, error=t["errors"].get(code), status=decision.status_code
+                request,
+                error=errors(current_lang(request)).get(code),
+                status=decision.status_code,
             )
         if not same_origin(request):
             log_event(logger, "web.csrf_rejected", error_code="WEB_CROSS_SITE")
-            return form, render_start(request, error=t["errors"]["WEB_CSRF"], status=403)
+            return form, render_start(
+                request, error=errors(current_lang(request))["WEB_CSRF"], status=403
+            )
         return form, None
 
     async def session_event(
@@ -310,7 +358,9 @@ def create_app(
             form, rejected = await preflight(request, action)
         except _BadForm as e:
             log_event(logger, "web.bad_form", error_code=e.code)
-            return render_start(request, error=t["errors"][e.code], status=e.status)
+            return render_start(
+                request, error=errors(current_lang(request))[e.code], status=e.status
+            )
         if rejected is not None:
             return rejected
         sid = request.cookies.get(SESSION_COOKIE)
@@ -323,9 +373,10 @@ def create_app(
                 return render(
                     request,
                     reply.view.value,
+                    lang=reply.lang,
                     sid=sid,
                     reply=reply,
-                    error=t["errors"]["WEB_CSRF"],
+                    error=errors(reply.lang)["WEB_CSRF"],
                     status=403,
                 )
             event = make_event(form)
@@ -334,9 +385,10 @@ def create_app(
                 return render(
                     request,
                     reply.view.value,
+                    lang=reply.lang,
                     sid=sid,
                     reply=reply,
-                    error=t["errors"]["WEB_BAD_REQUEST"],
+                    error=errors(reply.lang)["WEB_BAD_REQUEST"],
                     status=400,
                 )
             reply = await engine.handle(sid, event)
@@ -363,22 +415,60 @@ def create_app(
             form, rejected = await preflight(request, "start")
         except _BadForm as e:
             log_event(logger, "web.bad_form", error_code=e.code)
-            return render_start(request, error=t["errors"][e.code], status=e.status)
+            return render_start(
+                request, error=errors(current_lang(request))[e.code], status=e.status
+            )
         if rejected is not None:
             return rejected
         if not csrf.check_start(field_str(form, CSRF_FIELD)):
             log_event(logger, "web.csrf_rejected", error_code="WEB_CSRF")
-            return render_start(request, error=t["errors"]["WEB_CSRF"], status=403)
+            return render_start(
+                request, error=errors(request_lang(request))["WEB_CSRF"], status=403
+            )
+        # The language the start page was shown in (hidden field), else the
+        # same fallback the page itself used.
+        lang = field_str(form, "lang")
+        if lang not in languages:
+            lang = request_lang(request)
         entry = field_str(form, "entry")
         if entry not in _ENTRIES:
-            return render_start(request, error=t["errors"]["WEB_BAD_REQUEST"], status=400)
+            return render_start(
+                request, lang=lang, error=errors(lang)["WEB_BAD_REQUEST"], status=400
+            )
         old = request.cookies.get(SESSION_COOKIE)
         if old:
             engine.end(old)  # one live session per browser
-        sid, _ = engine.start()
+        sid, _ = engine.start(lang)
         reply = await engine.handle(sid, ChooseEntry(entry))  # type: ignore[arg-type]
         response = render_reply(request, sid, reply)
         set_session_cookie(response, sid, secure=secure)
+        return response
+
+    @app.post("/lang")
+    async def switch_lang(request: Request) -> Response:
+        try:
+            form, rejected = await preflight(request, "lang")
+        except _BadForm as e:
+            log_event(logger, "web.bad_form", error_code=e.code)
+            return render_start(
+                request, error=errors(request_lang(request))[e.code], status=e.status
+            )
+        if rejected is not None:
+            return rejected
+        if not csrf.check_start(field_str(form, CSRF_FIELD)):
+            log_event(logger, "web.csrf_rejected", error_code="WEB_CSRF")
+            return render_start(
+                request, error=errors(request_lang(request))["WEB_CSRF"], status=403
+            )
+        lang = field_str(form, "lang")
+        if lang not in languages:
+            return render_start(
+                request, error=errors(request_lang(request))["WEB_BAD_REQUEST"], status=400
+            )
+        log_event(logger, "web.lang_switched")
+        # Full page (not an htmx swap): <html lang>, header and footer change too.
+        response = RedirectResponse("/", status_code=303)
+        set_lang_cookie(response, lang, allowed=languages, secure=secure)
         return response
 
     @app.post("/message")
@@ -423,6 +513,9 @@ def create_app(
     @app.exception_handler(Exception)
     async def on_error(request: Request, exc: Exception) -> Response:
         log_event(logger, "web.unhandled", error_code=type(exc).__name__, level=logging.ERROR)
-        return render(request, "error", error=t["errors"]["WEB_INTERNAL"], status=500)
+        lang = engine.default_lang
+        with contextlib.suppress(Exception):
+            lang = current_lang(request)
+        return render(request, "error", lang=lang, error=errors(lang)["WEB_INTERNAL"], status=500)
 
     return app

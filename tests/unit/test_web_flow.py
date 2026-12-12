@@ -26,6 +26,7 @@ from app.config import load_settings
 from app.llm import LLMErrorCode, LLMResult
 from app.logs import configure_logging
 from app.storage.queue import AGE_MAGIC
+from app.task.schemas import MAX_SUMMARY_CHARS
 from app.web.main import create_app
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -254,8 +255,18 @@ def test_full_opinion_flow_encrypts_and_issues_ticket(browser_factory, identity,
     files = outbox_files(tmp_path)
     assert len(files) == 1 and files[0].suffix == ".age"
     payload = decrypt(files[0], identity)
-    assert set(payload) == {"schema", "ticket", "kind", "category", "summary", "degraded", "date"}
-    assert payload["schema"] == 1
+    assert set(payload) == {
+        "schema",
+        "ticket",
+        "kind",
+        "category",
+        "summary",
+        "degraded",
+        "lang",
+        "date",
+    }
+    assert payload["schema"] == 2
+    assert payload["lang"] == "ja"
     assert payload["ticket"] == ticket
     assert payload["kind"] == "opinion"
     assert payload["category"] == "hours"
@@ -511,3 +522,208 @@ def test_app_fails_fast_without_recipients(tmp_path, monkeypatch):
     with pytest.raises(StorageConfigError):
         make_app(tmp_path, None)
     assert not (tmp_path / "data").exists()
+
+
+# ---------------------------------------------------------------- languages
+
+ZH_RAW = "我们组长王经理每周五都要求大家加班 rawmark-zh01"
+ZH_RAW2 = "从上个月开始，几乎每周都有 rawmark-zh02"
+ZH_NOTE = "请再写短一点 rawmark-zh03"
+ZH_QUESTION = "这种情况大概多久发生一次？"
+ZH_SUMMARY = "某部门的上司经常要求员工加班。"
+ZH_SUMMARY2 = "某部门存在被要求加班的情况。"
+ZH_HEADERS = {"Accept-Language": "zh-CN,zh;q=0.9,ja;q=0.5"}
+LANG_SET_COOKIE_RE = re.compile(r"pheni_lang=(\w+)")
+
+
+def zh_llm() -> FakeLLM:
+    return FakeLLM(
+        clarify=[
+            {"missing": ["frequency"], "question": ZH_QUESTION},
+            {"missing": [], "question": ""},
+        ],
+        categorize=[{"category": "hours"}],
+        anonymize=[{"summary": ZH_SUMMARY}, {"summary": ZH_SUMMARY2}],
+    )
+
+
+def page_lang(html: str) -> str:
+    m = re.search(r'<html lang="([^"]+)"', html)
+    assert m, "not a full page"
+    return m.group(1)
+
+
+def test_full_opinion_flow_in_chinese(browser_factory, identity, tmp_path, logs):
+    from app.task.prompts import PromptLoader
+
+    llm = zh_llm()
+    b = browser_factory(llm)
+
+    r = b.get("/", headers=ZH_HEADERS)
+    assert page_lang(r.text) == "zh-Hans"
+    assert "请选择你要做的事" in r.text and "反映意见" in r.text
+    assert '<input type="hidden" name="lang" value="zh">' in r.text
+    assert len(b.c.cookies) == 0  # the browser's language needs no cookie
+
+    r = b.post("/start", {"entry": "opinion", "lang": "zh"}, headers=ZH_HEADERS)
+    assert 'data-view="describe"' in r.text and "请说说你在意的事情" in r.text
+    assert "pheni_lang" not in r.headers.get("set-cookie", "")
+
+    r = b.post("/message", {"text": ZH_RAW})
+    assert 'data-view="answer_question"' in r.text and ZH_QUESTION in r.text
+    assert "请再多告诉我一些" in r.text
+
+    r = b.post("/message", {"text": ZH_RAW2})
+    assert 'data-view="confirm_summary"' in r.text
+    assert ZH_SUMMARY in r.text and "劳动时间" in r.text and "労働時間" not in r.text
+    assert "确定按这个内容提交吗" in r.text and "还可以修改 3 次" in r.text
+
+    r = b.post("/confirm", {"action": "revise", "note": ZH_NOTE})
+    assert ZH_SUMMARY2 in r.text and "还可以修改 2 次" in r.text
+
+    prompts = PromptLoader()
+    assert llm.names() == ["clarify", "clarify", "categorize", "anonymize", "anonymize"]
+    for name, messages in llm.calls:
+        if name != "categorize":
+            assert messages[0]["content"] == prompts.load(name, "zh")
+        else:
+            assert "- hours: 劳动时间" in messages[0]["content"]
+    assert ZH_NOTE in llm.calls[-1][1][-1]["content"]  # wrapped data, not the prompt
+    assert ZH_NOTE not in llm.calls[-1][1][0]["content"]
+
+    r = b.post("/confirm", {"action": "confirm"})
+    assert 'data-view="ticket_issued"' in r.text
+    assert "请自行保存此编号，系统无法找回或重新发放" in r.text
+    ticket = ticket_of(r.text)
+    payload = decrypt(outbox_files(tmp_path)[0], identity)
+    assert payload["schema"] == 2 and payload["lang"] == "zh"
+    assert payload["summary"] == ZH_SUMMARY2 and payload["category"] == "hours"
+    assert payload["ticket"] == ticket
+    assert "rawmark" not in json.dumps(payload, ensure_ascii=False)
+    assert len(b.c.app.state.sessions) == 0
+
+    # Back on the start page (same browser language) and look the ticket up.
+    r = b.get("/", headers=ZH_HEADERS)
+    assert page_lang(r.text) == "zh-Hans"
+    r = b.post("/start", {"entry": "status", "lang": "zh"})
+    assert "查询进度" in r.text
+    r = b.post("/ticket", {"ticket": ticket})
+    assert "已受理" in r.text
+
+    blob = all_disk_bytes(tmp_path)
+    for needle in ("rawmark", "王经理", ZH_SUMMARY, ZH_SUMMARY2):
+        assert needle.encode("utf-8") not in blob
+    assert_clean_logs(logs.getvalue(), ticket, ZH_SUMMARY, ZH_SUMMARY2, ZH_QUESTION, "王经理")
+
+
+def test_degraded_static_form_in_chinese(browser_factory, identity, tmp_path):
+    b = browser_factory(None)
+    b.get("/", headers=ZH_HEADERS)
+    b.post("/start", {"entry": "opinion", "lang": "zh"})
+    r = b.post("/message", {"text": ZH_RAW})
+    assert 'data-view="static_form"' in r.text and "自动生成摘要的功能目前无法使用" in r.text
+    assert f"最多 {MAX_SUMMARY_CHARS} 字" in r.text
+    r = b.post("/form", {"summary": "职场加班很多。"})
+    assert "请选择分类" in r.text  # error text in the session language
+    r = b.post("/form", {"summary": "职场加班很多。", "category": "people"})
+    assert "人际关系" in r.text
+    b.post("/confirm", {"action": "confirm"})
+    payload = decrypt(outbox_files(tmp_path)[0], identity)
+    assert payload["lang"] == "zh" and payload["degraded"] is True
+
+
+def test_language_switch_sets_only_a_language_cookie(browser_factory, identity, logs):
+    b = browser_factory(zh_llm())
+    r = b.get("/")  # no Accept-Language: Japanese
+    assert page_lang(r.text) == "ja" and "ご用件を選んでください" in r.text
+    assert 'action="/lang"' in r.text
+    assert 'value="ja" lang="ja" class="lang-option current" aria-pressed="true"' in r.text
+    assert 'value="zh" lang="zh-Hans" class="lang-option" aria-pressed="false">中文' in r.text
+
+    r = b.post("/lang", {"lang": "zh"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/"
+    set_cookie = r.headers["set-cookie"]
+    assert LANG_SET_COOKIE_RE.search(set_cookie).group(1) == "zh"
+    for attr in ("HttpOnly", "Secure", "SameSite=strict", "Path=/"):
+        assert attr.lower() in set_cookie.lower()
+    assert "max-age" not in set_cookie.lower() and "expires" not in set_cookie.lower()
+    assert "pheni_sid" not in set_cookie
+
+    # The cookie beats Accept-Language.
+    r = b.get("/", headers={"Accept-Language": "ja"})
+    assert page_lang(r.text) == "zh-Hans" and "请选择你要做的事" in r.text
+    assert '<input type="hidden" name="lang" value="zh">' in r.text
+
+    # The start form's hidden field decides the session language.
+    r = b.post("/start", {"entry": "opinion"})  # (field omitted -> cookie)
+    assert "请说说你在意的事情" in r.text
+    b.post("/abandon")
+    b.get("/")
+    r = b.post("/start", {"entry": "opinion", "lang": "ja"})
+    assert "気になっていることを教えてください" in r.text
+    b.post("/abandon")
+
+    # Switch back.
+    r = b.get("/")
+    r = b.post("/lang", {"lang": "ja"})  # follows the redirect
+    assert page_lang(r.text) == "ja"
+    assert b.c.cookies.get("pheni_lang") == "ja"
+
+    # Only "ja" / "zh" ever go into the cookie.
+    for bad in ("en", "zh-TW", "<x>", ""):
+        r = b.post("/lang", {"lang": bad}, follow_redirects=False)
+        assert r.status_code == 400 and "pheni_lang" not in r.headers.get("set-cookie", "")
+        b.get("/")
+    assert set(b.c.cookies.keys()) <= {"pheni_lang", "pheni_sid"}
+    assert "web.lang_switched" in logs.getvalue()
+    assert_clean_logs(logs.getvalue())
+
+
+def test_language_switch_needs_csrf_and_same_origin(browser_factory, identity):
+    b = browser_factory(zh_llm())
+    b.get("/")
+    r = b.c.post("/lang", data={"lang": "zh"}, follow_redirects=False)
+    assert r.status_code == 403 and "pheni_lang" not in r.headers.get("set-cookie", "")
+    r = b.post(
+        "/lang", {"lang": "zh"}, headers={"Sec-Fetch-Site": "cross-site"}, follow_redirects=False
+    )
+    assert r.status_code == 403 and "pheni_lang" not in r.headers.get("set-cookie", "")
+
+
+def test_tampered_language_cookie_is_ignored(browser_factory, identity):
+    b = browser_factory(zh_llm())
+    b.c.cookies.set("pheni_lang", "../../etc")
+    r = b.get("/")
+    assert page_lang(r.text) == "ja"
+    b.c.cookies.set("pheni_lang", "zh")
+    assert page_lang(b.get("/").text) == "zh-Hans"
+
+
+def test_live_session_keeps_its_language(browser_factory, identity):
+    b = browser_factory(zh_llm())
+    b.get("/", headers=ZH_HEADERS)
+    b.post("/start", {"entry": "opinion", "lang": "zh"})
+    r = b.post("/message", {"text": ZH_RAW})
+    assert ZH_QUESTION in r.text
+    # Reload with a Japanese browser, or post a bad CSRF: still Chinese.
+    r = b.get("/", headers={"Accept-Language": "ja"})
+    assert page_lang(r.text) == "zh-Hans" and ZH_QUESTION in r.text
+    r = b.c.post("/message", data={"text": ZH_RAW2, "csrf": "0" * 64})
+    assert r.status_code == 403 and "页面已过期" in r.text
+    r = b.post("/message", {"text": "   "})
+    assert "请输入内容" in r.text
+
+
+def test_expired_session_notice_in_page_language(browser_factory, identity):
+    b = browser_factory(zh_llm())
+    b.get("/", headers=ZH_HEADERS)
+    b.post("/start", {"entry": "opinion", "lang": "zh"})
+    b.c.app.state.sessions.wipe_all()
+    r = b.get("/", headers=ZH_HEADERS)
+    assert "对话已过期" in r.text and page_lang(r.text) == "zh-Hans"
+
+
+def test_default_language_from_settings(browser_factory, identity):
+    b = browser_factory(zh_llm(), PHENI_LANG="zh")
+    assert page_lang(b.get("/").text) == "zh-Hans"  # no Accept-Language
+    assert page_lang(b.get("/", headers={"Accept-Language": "ja"}).text) == "ja"

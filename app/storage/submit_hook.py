@@ -27,7 +27,8 @@ from app.storage.tickets import TICKET_ALPHABET, TICKET_LENGTH, TicketIndex, new
 from app.task.submit import InMemorySubmitHook, Submission, SubmitHook, TicketStatusLookup
 
 # Bump when the JSON layout changes; the offline CLI dispatches on it.
-SCHEMA_VERSION = 1
+# 1: initial layout. 2: adds "lang" (conversation language, "ja" / "zh").
+SCHEMA_VERSION = 2
 OUTBOX_DIRNAME = "outbox"
 TICKET_DB_NAME = "tickets.sqlite3"
 _MAX_ID_ATTEMPTS = 5
@@ -55,6 +56,7 @@ def serialize_submission(submission: Submission, *, ticket_id: str, today: date)
         "category": submission.category,
         "summary": submission.summary,
         "degraded": submission.degraded,
+        "lang": submission.lang,
         "date": today.isoformat(),
     }
     return json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
