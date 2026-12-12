@@ -3,13 +3,23 @@
 | Dir | Contents | Phase |
 |---|---|---|
 | `caddy/` | `Caddyfile` (no access log) + static bilingual `maintenance.html` / `maintenance_info.html` | P2 |
-| `macos/` | launchd plist for the app, Tailscale Funnel notes | P1/P2 |
+| `macos/` | launchd LaunchAgents + wrappers + install/uninstall, Tailscale Funnel notes ([funnel.md](macos/funnel.md)), go-live [checklist](macos/checklist.md) | P1/P2 |
 | `linux/` | systemd unit / docker compose | P2 |
 
 Deployment is manual and goes through PR + CI + human review (see CLAUDE.md).
 Agents never deploy. Set `PHENI_COMMIT_SHA` to the deployed commit so the page
 footer shows it (also set it for the Caddy process so the maintenance page can
 show it too).
+
+## macOS (the home Mac mini, PROJECT_SPEC §9)
+
+Start at [macos/README.md](macos/README.md): per-user LaunchAgents for the app
+and Caddy (rendered from `macos/*.plist.template` by `macos/install.sh`, no
+sudo, idempotent, `--dry-run` supported), wrapper scripts that source a 0600
+env file launchd cannot read, [macos/funnel.md](macos/funnel.md) for Tailscale
+Funnel HTTPS exposure of Caddy `:8088`, and the go-live
+[macos/checklist.md](macos/checklist.md). The LLM runtime is not managed here —
+only `PHENI_LLM_BASE_URL` points at it.
 
 ## Maintenance mode (Caddy)
 

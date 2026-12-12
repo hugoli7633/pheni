@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  フェニ酱 chat service — user LaunchAgent (rendered by install.sh).
+
+  launchd cannot source an env file, so this job runs deploy/macos/run-app.sh,
+  which sources the 0600 env file (default ~/.config/pheni/pheni.env), checks
+  it, and execs "uv run python -m app". __UV__ is passed through
+  EnvironmentVariables (a literal dict, which launchd DOES support).
+
+  Placeholders rendered by install.sh: __REPO__, __DATA_DIR__, __UV__.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.pheni.app</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__REPO__/deploy/macos/run-app.sh</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>__REPO__</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PHENI_UV</key>
+		<string>__UV__</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<!-- The app logs only event type, duration and error code (privacy
+	     constraint 3), so these files hold no conversation content and no
+	     client IPs. They are still kept under the 0700 data dir and rotated
+	     by hand / logrotate-equivalent; see deploy/macos/checklist.md. -->
+	<key>StandardOutPath</key>
+	<string>__DATA_DIR__/logs/app.log</string>
+	<key>StandardErrorPath</key>
+	<string>__DATA_DIR__/logs/app-error.log</string>
+</dict>
+</plist>
