@@ -133,7 +133,7 @@ key; it refuses to start without a valid `PHENI_AGE_RECIPIENTS`.
 ## Representative CLI
 
 The representative's offline tools (PROJECT_SPEC §7) install as `pheni`.
-Today it has the `decrypt`, `summarize`, `ticket` and `publish` commands.
+Today it has the `decrypt`, `summarize`, `ticket`, `publish` and `feedback` commands.
 
 ### `pheni decrypt` — the only place the private key lives
 
@@ -188,6 +188,25 @@ pheni summarize --in ./decrypted --kind feedback --lang zh --out ./report.md
 output path and totals — never summary text. Exit codes: 0 ok (including the
 LLM-unavailable fallback), 2 usage/data error (missing input, `--out`
 exists, no valid submissions).
+
+### `pheni feedback` — member feedback → local agent brief
+
+Turns system feedback (kind=feedback) from a `pheni decrypt` folder into a
+local task brief for a coding agent (PROJECT_SPEC §8). Full walkthrough (in
+Chinese): [docs/feedback-flow.md](docs/feedback-flow.md).
+
+```sh
+pheni feedback list ./decrypted                  # id, date, first line (opinions skipped)
+pheni feedback brief ./decrypted <id> [--out FILE]
+pheni feedback done ./decrypted <id> [--yes]     # delete after handling (§6)
+```
+
+The brief (mode 0600, `O_EXCL`, refused inside a git working tree) holds the
+feedback text, the rules the agent must follow and a PR template. **The
+feedback text must never go into the public repo** — issues, PR bodies and
+commits refer to it only as "member feedback". `done` removes the record from
+`submissions.jsonl` and the default brief; also delete the encrypted original
+on Google Drive. Exit codes: 0 ok, 1 `done` cancelled, 2 usage/data error.
 
 ### `pheni ticket` — statuses against the ticket index
 
