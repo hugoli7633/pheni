@@ -117,6 +117,41 @@ errors:
   WEB_BAD_REQUEST: 无法受理你的输入。
   WEB_TOO_LARGE: 提交的内容太大了。
   WEB_INTERNAL: 出现了问题。请稍等片刻后重试。
+  GUARD_INPUT_TOO_LONG: 每条消息最多 {max} 个字。请写短一些，或分几次发送。
+  GUARD_INPUT_PASTE: 行数太多了。请不要整段粘贴，写下要点就好。
+  GUARD_INPUT_BINARY: 内容里有无法发送的字符。请只输入文字。
+  GUARD_RATE_SESSION: 请稍等片刻再发送。
+  GUARD_OFF_TOPIC: 抱歉，フェニ酱只负责听取大家对职场的意见（或对本系统的反馈）。请告诉我你在工作中遇到的问题。
+  GUARD_OFF_TOPIC_END: 由于连续收到与职场意见无关的请求，本次对话已结束，内容已清除。如有意见，欢迎重新开始。
+  GUARD_BUSY: 现在有点忙，请稍后再试。
+  GUARD_MAINTENANCE: 系统正在维护中。
+  GUARD_READ_ONLY: 目前只能查询受理编号的进度，意见受理暂停中。
+  GUARD_PAUSED: 目前暂停受理新的请求，请稍后再来。
+
+busy:
+  heading: 现在有点忙
+  body: 请稍后再试。对话内容没有丢失（在有效期内可以接着继续）。
+  draft_label: 未发送的内容
+  draft_hint: 如有需要请先复制。关闭本页面后内容会消失。
+  retry: 返回
+
+maintenance:
+  heading: 系统正在维护中
+  body: 请稍后再来。正在输入的内容没有被发送。
+  status_link: 查看运行状态
+
+service_status:
+  heading: 运行状态
+  states:
+    ok: 正常运行
+    busy: 现在有点忙
+    degraded: 部分功能受限运行中
+    maintenance: 维护中
+  explain:
+    ok: 可以反映意见，也可以查询进度。
+    busy: 请稍后再试。
+    degraded: 自动整理暂时不可用，目前请你自己写摘要后提交。
+    maintenance: 除查询进度外，其他功能可能暂停。
 
 footer:
   commit: 当前版本
