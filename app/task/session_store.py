@@ -14,6 +14,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Protocol
 
 
 class SessionNotFound(KeyError):
@@ -26,15 +27,29 @@ class Message:
     text: str = field(repr=False)
 
 
+class Attachment(Protocol):
+    """Per-session state owned by another module (e.g. the task state machine).
+
+    It lives inside the session so that every path that wipes the session
+    (end, idle timeout, max age, shutdown) wipes it too.
+    """
+
+    def wipe(self) -> None: ...
+
+
 @dataclass
 class Session:
     id: str = field(repr=False)
     created_at: float
     last_active: float
     messages: list[Message] = field(default_factory=list, repr=False)
+    attachment: Attachment | None = field(default=None, repr=False)
 
     def wipe(self) -> None:
         self.messages.clear()
+        if self.attachment is not None:
+            self.attachment.wipe()
+            self.attachment = None
 
 
 class InMemorySessionStore:
@@ -86,6 +101,23 @@ class InMemorySessionStore:
             s = self._live(sid)
             s.messages.append(Message(role=role, text=text))
             s.last_active = self._clock()
+
+    def touch(self, sid: str) -> None:
+        """Mark the session active (raises SessionNotFound if it expired)."""
+        with self._lock:
+            self._live(sid).last_active = self._clock()
+
+    def attach(self, sid: str, obj: Attachment) -> None:
+        """Bind per-session state; it is wiped together with the session."""
+        with self._lock:
+            s = self._live(sid)
+            if s.attachment is not None and s.attachment is not obj:
+                s.attachment.wipe()
+            s.attachment = obj
+
+    def attachment(self, sid: str) -> Attachment | None:
+        with self._lock:
+            return self._live(sid).attachment
 
     def messages(self, sid: str) -> tuple[Message, ...]:
         with self._lock:

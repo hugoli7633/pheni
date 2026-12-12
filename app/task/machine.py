@@ -1,0 +1,515 @@
+"""Task harness: the conversation state machine (PROJECT_SPEC.md section 4).
+
+Transitions are decided here, in code, from the current state, the event the
+member sent, counters and limits, and whether an LLM call succeeded. The LLM
+only fills a schema inside a state (:mod:`app.task.handlers`).
+
+::
+
+    START ─ opinion ─> INTAKE ─> CLARIFY (≤3 follow-ups) ─> CATEGORIZE ─> ANONYMIZE ─> CONFIRM
+          ─ status ──> STATUS ─> END                                       ^            │
+          ─ feedback > FEEDBACK ─────────────────────────────────────────> │            │
+                                                     revise (≤3) ──────────┘            │
+                                         confirm ─> SUBMIT ─> END      abandon ─> END ──┘
+
+Degrade: if an LLM call fails (after the client's own retries) or there is no
+LLM, the session is marked ``degraded`` and parks in ANONYMIZE with a static
+form: the member writes the summary (and picks a category) themselves; the
+rest of the flow (CONFIRM, SUBMIT, END) is unchanged. It never raises.
+
+Raw conversation lives only in the session store (process memory). The
+per-session :class:`TaskState` is attached to the store's session, so every
+path that wipes a session (END, abandon, idle timeout, max age, shutdown)
+wipes it too. The submit hook only ever sees a :class:`Submission`.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Awaitable
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Literal
+
+from app.llm.client import LLMResult
+from app.logs import log_event
+from app.task.categories import Categories
+from app.task.handlers import Handlers, JsonLLM
+from app.task.prompts import PromptLoader
+from app.task.schemas import MAX_SUMMARY_CHARS
+from app.task.session_store import InMemorySessionStore, SessionNotFound
+from app.task.submit import Submission, SubmissionKind, SubmitHook, TicketStatusLookup
+
+logger = logging.getLogger("app.task")
+
+# Session-store roles. Only MEMBER turns are the member's description.
+ROLE_MEMBER = "member"
+ROLE_ASSISTANT = "assistant"
+ROLE_REVISION = "revision"
+
+
+class State(StrEnum):
+    START = "START"
+    INTAKE = "INTAKE"
+    CLARIFY = "CLARIFY"
+    CATEGORIZE = "CATEGORIZE"
+    ANONYMIZE = "ANONYMIZE"
+    CONFIRM = "CONFIRM"
+    SUBMIT = "SUBMIT"
+    END = "END"
+    STATUS = "STATUS"
+    FEEDBACK = "FEEDBACK"
+
+
+class Flow(StrEnum):
+    OPINION = "opinion"
+    FEEDBACK = "feedback"
+    STATUS = "status"
+
+
+class View(StrEnum):
+    """What the web layer should render next (it owns the wording)."""
+
+    CHOOSE_ENTRY = "choose_entry"  # 反映意见 / 查询进度 / 系统反馈
+    DESCRIBE = "describe"  # free text box (INTAKE / FEEDBACK)
+    ANSWER_QUESTION = "answer_question"  # show Reply.question, free text box
+    CONFIRM_SUMMARY = "confirm_summary"  # show Reply.summary: confirm / revise / abandon
+    STATIC_FORM = "static_form"  # degraded: member writes summary (+ picks category)
+    ASK_TICKET = "ask_ticket"  # ticket id input
+    STATUS_RESULT = "status_result"  # show Reply.ticket_status (None = unknown ticket)
+    TICKET_ISSUED = "ticket_issued"  # show Reply.ticket_id: "save it, it cannot be recovered"
+    ENDED = "ended"  # abandoned / finished; session memory is gone
+
+
+class ErrorCode(StrEnum):
+    INVALID_EVENT = "TASK_INVALID_EVENT"  # event not accepted in this state
+    EMPTY_INPUT = "TASK_EMPTY_INPUT"
+    INPUT_TOO_LONG = "TASK_INPUT_TOO_LONG"
+    INVALID_CATEGORY = "TASK_INVALID_CATEGORY"
+    REVISION_LIMIT = "TASK_REVISION_LIMIT"
+    SUBMIT_FAILED = "TASK_SUBMIT_FAILED"
+    BUSY = "TASK_BUSY"  # another event for this session is still being processed
+
+
+@dataclass(frozen=True)
+class TaskLimits:
+    max_clarify_questions: int = 3
+    max_revisions: int = 3
+    max_input_chars: int = 800
+    max_summary_chars: int = MAX_SUMMARY_CHARS
+
+
+# ---------------------------------------------------------------- events
+
+
+@dataclass(frozen=True)
+class ChooseEntry:
+    entry: Literal["opinion", "status", "feedback"]
+
+
+@dataclass(frozen=True)
+class MemberMessage:
+    text: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class ConfirmDecision:
+    action: Literal["confirm", "revise", "abandon"]
+    note: str = field(default="", repr=False)  # what to change (revise only)
+
+
+@dataclass(frozen=True)
+class StaticFormInput:
+    summary: str = field(repr=False)
+    category: str | None = None  # required for opinions, ignored for feedback
+
+
+@dataclass(frozen=True)
+class TicketQuery:
+    ticket_id: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class Abandon:
+    pass
+
+
+Event = ChooseEntry | MemberMessage | ConfirmDecision | StaticFormInput | TicketQuery | Abandon
+
+
+# ---------------------------------------------------------------- reply
+
+
+@dataclass(frozen=True)
+class Reply:
+    state: State
+    view: View
+    flow: Flow | None = None
+    question: str | None = field(default=None, repr=False)
+    summary: str | None = field(default=None, repr=False)
+    category: str | None = None
+    ticket_id: str | None = field(default=None, repr=False)
+    ticket_status: str | None = None
+    degraded: bool = False
+    revisions_left: int | None = None
+    error: ErrorCode | None = None
+    ended: bool = False
+
+
+# ---------------------------------------------------------------- state
+
+
+@dataclass(repr=False)
+class TaskState:
+    state: State = State.START
+    flow: Flow | None = None
+    clarify_count: int = 0
+    revision_count: int = 0
+    question: str | None = None
+    category: str | None = None
+    summary: str | None = None
+    degraded: bool = False
+    degrade_code: str | None = None
+    busy: bool = False
+    wiped: bool = False
+
+    def wipe(self) -> None:
+        self.question = None
+        self.category = None
+        self.summary = None
+        self.state = State.END
+        self.wiped = True
+
+    def __repr__(self) -> str:
+        return f"TaskState(state={self.state}, degraded={self.degraded})"
+
+
+# ---------------------------------------------------------------- engine
+
+
+class TaskEngine:
+    """Drives one conversation per session id.
+
+    Public API: :meth:`start`, :meth:`handle`, :meth:`view`, :meth:`end`.
+    :meth:`handle` and :meth:`view` raise :class:`SessionNotFound` for an
+    unknown, ended or expired session; nothing else escapes.
+    """
+
+    def __init__(
+        self,
+        store: InMemorySessionStore,
+        *,
+        llm: JsonLLM | None,
+        prompts: PromptLoader,
+        categories: Categories,
+        submit_hook: SubmitHook,
+        status_lookup: TicketStatusLookup | None = None,
+        limits: TaskLimits | None = None,
+    ) -> None:
+        self._store = store
+        self._categories = categories
+        self._submit_hook = submit_hook
+        self._status_lookup = status_lookup
+        self.limits = limits or TaskLimits()
+        prompts.preload()
+        self._handlers = Handlers(llm, prompts, categories) if llm is not None else None
+
+    @property
+    def categories(self) -> Categories:
+        return self._categories
+
+    # -- lifecycle
+
+    def start(self) -> tuple[str, Reply]:
+        sid = self._store.create()
+        self._store.attach(sid, TaskState())
+        log_event(logger, "task.started")
+        return sid, self._reply(TaskState())
+
+    def end(self, sid: str) -> None:
+        if self._store.end(sid):
+            log_event(logger, "task.ended")
+
+    def view(self, sid: str) -> Reply:
+        """Current view of a session (e.g. on page reload)."""
+        return self._reply(self._state(sid))
+
+    async def handle(self, sid: str, event: Event) -> Reply:
+        st = self._state(sid)
+        if st.busy:
+            return self._reply(st, error=ErrorCode.BUSY)
+        if isinstance(event, Abandon):
+            return self._finish(sid, st)
+        st.busy = True
+        try:
+            self._store.touch(sid)
+            reply = await self._dispatch(sid, st, event)
+        finally:
+            st.busy = False
+        if reply.ended:
+            self.end(sid)
+        return reply
+
+    # -- internals
+
+    def _state(self, sid: str) -> TaskState:
+        st = self._store.attachment(sid)
+        if not isinstance(st, TaskState) or st.wiped:
+            raise SessionNotFound("session")
+        return st
+
+    def _ensure_live(self, sid: str, st: TaskState) -> None:
+        """After an await: the session may have expired or ended meanwhile."""
+        if self._state(sid) is not st:
+            raise SessionNotFound("session")
+
+    def _move(self, st: TaskState, to: State) -> None:
+        st.state = to
+        log_event(logger, f"task.state.{to.value.lower()}")
+
+    def _reply(self, st: TaskState, *, error: ErrorCode | None = None, **kw: object) -> Reply:
+        view = {
+            State.START: View.CHOOSE_ENTRY,
+            State.INTAKE: View.DESCRIBE,
+            State.FEEDBACK: View.DESCRIBE,
+            State.CLARIFY: View.ANSWER_QUESTION,
+            State.ANONYMIZE: View.STATIC_FORM,  # only rests here when degraded
+            State.CONFIRM: View.CONFIRM_SUMMARY,
+            State.STATUS: View.ASK_TICKET,
+            State.END: View.ENDED,
+        }.get(st.state, View.ENDED)
+        if error is not None:
+            log_event(logger, "task.rejected", error_code=error.value)
+        base: dict[str, object] = {
+            "state": st.state,
+            "view": view,
+            "flow": st.flow,
+            "question": st.question if st.state == State.CLARIFY else None,
+            "summary": st.summary if st.state in (State.CONFIRM, State.ANONYMIZE) else None,
+            "category": st.category,
+            "degraded": st.degraded,
+            "revisions_left": (
+                self.limits.max_revisions - st.revision_count
+                if st.state in (State.CONFIRM, State.ANONYMIZE)
+                else None
+            ),
+            "error": error,
+        }
+        base.update(kw)
+        return Reply(**base)  # type: ignore[arg-type]
+
+    def _finish(self, sid: str, st: TaskState) -> Reply:
+        self._move(st, State.END)
+        reply = Reply(state=State.END, view=View.ENDED, flow=st.flow, ended=True)
+        self.end(sid)
+        return reply
+
+    def _check_text(self, text: str, limit: int) -> ErrorCode | None:
+        if not text.strip():
+            return ErrorCode.EMPTY_INPUT
+        if len(text) > limit:
+            return ErrorCode.INPUT_TOO_LONG
+        return None
+
+    def _member_turns(self, sid: str) -> list[str]:
+        return [m.text for m in self._store.messages(sid) if m.role == ROLE_MEMBER]
+
+    def _questions(self, sid: str) -> list[str]:
+        return [m.text for m in self._store.messages(sid) if m.role == ROLE_ASSISTANT]
+
+    def _degrade(self, st: TaskState, code: str | None) -> Reply:
+        st.degraded = True
+        st.degrade_code = code or "LLM_UNAVAILABLE"
+        st.question = None
+        log_event(logger, "task.degraded", error_code=st.degrade_code)
+        self._move(st, State.ANONYMIZE)
+        return self._reply(st)
+
+    async def _call[T](
+        self, sid: str, st: TaskState, call: Awaitable[LLMResult[T]]
+    ) -> tuple[T | None, str | None]:
+        """Await one handler; any failure becomes (None, error code), never an exception."""
+        try:
+            result = await call
+        except Exception as e:  # noqa: BLE001 - degrade rather than crash
+            log_event(logger, "task.llm_exception", error_code=type(e).__name__)
+            value, code = None, "LLM_EXCEPTION"
+        else:
+            value = result.value
+            code = result.error_code.value if result.error_code else None
+        self._ensure_live(sid, st)
+        return value, code
+
+    async def _dispatch(self, sid: str, st: TaskState, event: Event) -> Reply:
+        s = st.state
+        if s == State.START and isinstance(event, ChooseEntry):
+            return self._on_choose(st, event)
+        if s in (State.INTAKE, State.CLARIFY, State.FEEDBACK) and isinstance(event, MemberMessage):
+            return await self._on_member_message(sid, st, event)
+        if s == State.ANONYMIZE and st.degraded and isinstance(event, StaticFormInput):
+            return self._on_static_form(st, event)
+        if s == State.CONFIRM and isinstance(event, ConfirmDecision):
+            return await self._on_confirm(sid, st, event)
+        if s == State.STATUS and isinstance(event, TicketQuery):
+            return await self._on_ticket(sid, st, event)
+        return self._reply(st, error=ErrorCode.INVALID_EVENT)
+
+    def _on_choose(self, st: TaskState, event: ChooseEntry) -> Reply:
+        if event.entry == "opinion":
+            st.flow = Flow.OPINION
+            self._move(st, State.INTAKE)
+        elif event.entry == "feedback":
+            st.flow = Flow.FEEDBACK
+            self._move(st, State.FEEDBACK)
+        elif event.entry == "status":
+            st.flow = Flow.STATUS
+            self._move(st, State.STATUS)
+        else:
+            return self._reply(st, error=ErrorCode.INVALID_EVENT)
+        return self._reply(st)
+
+    async def _on_member_message(self, sid: str, st: TaskState, event: MemberMessage) -> Reply:
+        err = self._check_text(event.text, self.limits.max_input_chars)
+        if err:
+            return self._reply(st, error=err)
+        self._store.append(sid, ROLE_MEMBER, event.text)
+
+        if st.state == State.FEEDBACK:
+            return await self._anonymize(sid, st)
+
+        # INTAKE or CLARIFY (an answer to a follow-up question).
+        if st.state == State.INTAKE:
+            self._move(st, State.CLARIFY)
+        if st.clarify_count < self.limits.max_clarify_questions:
+            if self._handlers is None:
+                return self._degrade(st, None)
+            clar, code = await self._call(
+                sid,
+                st,
+                self._handlers.clarify(
+                    self._member_turns(sid),
+                    self._questions(sid),
+                    self.limits.max_clarify_questions - st.clarify_count,
+                ),
+            )
+            if clar is None:
+                return self._degrade(st, code)
+            if clar.missing:
+                st.clarify_count += 1
+                st.question = clar.question
+                self._store.append(sid, ROLE_ASSISTANT, st.question)
+                return self._reply(st)
+        # Nothing missing, or follow-up limit reached: move on.
+        st.question = None
+        return await self._categorize(sid, st)
+
+    async def _categorize(self, sid: str, st: TaskState) -> Reply:
+        self._move(st, State.CATEGORIZE)
+        if self._handlers is None:
+            return self._degrade(st, None)
+        cat, code = await self._call(sid, st, self._handlers.categorize(self._member_turns(sid)))
+        if cat is None:
+            return self._degrade(st, code)
+        st.category = cat.category
+        return await self._anonymize(sid, st)
+
+    async def _anonymize(
+        self, sid: str, st: TaskState, revision_request: str | None = None
+    ) -> Reply:
+        self._move(st, State.ANONYMIZE)
+        if self._handlers is None:
+            return self._degrade(st, None)
+        anon, code = await self._call(
+            sid,
+            st,
+            self._handlers.anonymize(
+                self._member_turns(sid),
+                kind=(st.flow or Flow.OPINION).value,
+                previous_summary=st.summary if revision_request is not None else None,
+                revision_request=revision_request,
+            ),
+        )
+        if anon is None:
+            return self._degrade(st, code)
+        st.summary = anon.summary
+        self._move(st, State.CONFIRM)
+        return self._reply(st)
+
+    def _on_static_form(self, st: TaskState, event: StaticFormInput) -> Reply:
+        err = self._check_text(event.summary, self.limits.max_summary_chars)
+        if err:
+            return self._reply(st, error=err)
+        if st.flow == Flow.OPINION:
+            if event.category not in self._categories:
+                return self._reply(st, error=ErrorCode.INVALID_CATEGORY)
+            st.category = event.category
+        st.summary = event.summary.strip()
+        self._move(st, State.CONFIRM)
+        return self._reply(st)
+
+    async def _on_confirm(self, sid: str, st: TaskState, event: ConfirmDecision) -> Reply:
+        if event.action == "abandon":
+            return self._finish(sid, st)
+        if event.action == "revise":
+            if st.revision_count >= self.limits.max_revisions:
+                return self._reply(st, error=ErrorCode.REVISION_LIMIT)
+            note = event.note
+            if note:
+                err = self._check_text(note, self.limits.max_input_chars)
+                if err:
+                    return self._reply(st, error=err)
+            st.revision_count += 1
+            if st.degraded:
+                self._move(st, State.ANONYMIZE)  # static form again, prefilled
+                return self._reply(st)
+            if note:
+                self._store.append(sid, ROLE_REVISION, note)
+            return await self._anonymize(sid, st, revision_request=note or "")
+        if event.action == "confirm":
+            return await self._submit(sid, st)
+        return self._reply(st, error=ErrorCode.INVALID_EVENT)
+
+    async def _submit(self, sid: str, st: TaskState) -> Reply:
+        if st.summary is None or st.flow not in (Flow.OPINION, Flow.FEEDBACK):
+            return self._reply(st, error=ErrorCode.INVALID_EVENT)
+        self._move(st, State.SUBMIT)
+        submission = Submission(
+            kind=SubmissionKind(st.flow.value),
+            summary=st.summary,
+            category=st.category if st.flow == Flow.OPINION else None,
+            degraded=st.degraded,
+        )
+        try:
+            ticket = await self._submit_hook.submit(submission)
+        except Exception as e:  # noqa: BLE001 - storage failure must not crash the session
+            log_event(
+                logger, "task.submit_failed", error_code=type(e).__name__, level=logging.WARNING
+            )
+            self._ensure_live(sid, st)
+            self._move(st, State.CONFIRM)
+            return self._reply(st, error=ErrorCode.SUBMIT_FAILED)
+        log_event(logger, "task.submitted")
+        flow = st.flow
+        self._move(st, State.END)
+        return Reply(
+            state=State.END, view=View.TICKET_ISSUED, flow=flow, ticket_id=ticket, ended=True
+        )
+
+    async def _on_ticket(self, sid: str, st: TaskState, event: TicketQuery) -> Reply:
+        ticket = event.ticket_id.strip()
+        status: str | None = None
+        if ticket and len(ticket) <= 128 and self._status_lookup is not None:
+            try:
+                status = await self._status_lookup.status(ticket)
+            except Exception as e:  # noqa: BLE001
+                log_event(
+                    logger, "task.status_failed", error_code=type(e).__name__, level=logging.WARNING
+                )
+        self._move(st, State.END)
+        return Reply(
+            state=State.END,
+            view=View.STATUS_RESULT,
+            flow=Flow.STATUS,
+            ticket_status=status,
+            ended=True,
+        )
