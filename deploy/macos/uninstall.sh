@@ -1,6 +1,7 @@
 #!/bin/sh
-# uninstall.sh — unload the フェニ酱 LaunchAgents and remove their plists.
-# The data dir (outbox, ticket index, logs) is deliberately kept.
+# uninstall.sh — unload the フェニ酱 LaunchAgents (proxy, app, local model) and
+# remove their plists. The data dir (outbox, ticket index, logs) and the model
+# file are deliberately kept.
 #
 #   ./uninstall.sh
 #
@@ -14,7 +15,7 @@ UID_NUM=$(id -u)
 LAUNCH_AGENTS_DIR="$HOME/Library/LaunchAgents"
 DATA_DIR=${PHENI_DATA_DIR:-$HOME/.local/share/pheni}
 
-for label in com.pheni.app com.pheni.caddy; do
+for label in com.pheni.caddy com.pheni.app com.pheni.llm; do
 	launchctl bootout "gui/$UID_NUM/$label" 2>/dev/null || true
 	if [ -f "$LAUNCH_AGENTS_DIR/$label.plist" ]; then
 		rm "$LAUNCH_AGENTS_DIR/$label.plist"

@@ -96,27 +96,45 @@ member the URL. Every item is either a command to run or a thing to verify.
 
 ## 5. Services and funnel
 
-- [ ] `launchctl print gui/$(id -u)/com.pheni.app` and
-      `.../com.pheni.caddy` both show `state = running`.
+- [ ] `launchctl print gui/$(id -u)/com.pheni.llm`, `.../com.pheni.app` and
+      `.../com.pheni.caddy` all show `state = running`.
+- [ ] **Model server bound to loopback only, with the eval flags**:
+
+      ```sh
+      lsof -nP -iTCP:8090 -sTCP:LISTEN     # 127.0.0.1:8090 only, never *:8090
+      ps -o args= -p "$(launchctl print gui/$(id -u)/com.pheni.llm | awk '/pid =/{print $3}')"
+      # must contain --host 127.0.0.1 --cache-ram 0 --no-slots --no-webui
+      curl -fsS http://127.0.0.1:8090/v1/models   # lists gemma-4-26b-a4b-it-qat
+      curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8090/slots  # not 200
+      ```
+
+- [ ] **Model restarts on its own**: `launchctl kill SIGTERM
+      gui/$(id -u)/com.pheni.llm`, wait ~20 s, the job shows a new pid and
+      `/v1/models` answers again. Meanwhile a conversation shows the
+      degraded static form, not an error.
 - [ ] **After any reboot** (see the FileVault trade-off in §1): log in, then
       check status before trusting the funnel URL again:
 
       ```sh
+      launchctl print gui/$(id -u)/com.pheni.llm   | grep -E 'state|pid'
       launchctl print gui/$(id -u)/com.pheni.app   | grep -E 'state|pid'
       launchctl print gui/$(id -u)/com.pheni.caddy | grep -E 'state|pid'
       curl -fsS http://127.0.0.1:8088/healthz     # {"status":"ok",...}
       ```
 
       If a job shows no pid, `launchctl kickstart -k gui/$(id -u)/<label>`
-      restarts just that job; if both are missing, re-run `install.sh`
-      (idempotent).
+      restarts just that job; if all are missing, re-run `install.sh`
+      (idempotent). The model needs a while to load after boot; until then
+      the app serves the static form.
 - [ ] **Maintenance flag test**: `touch {$PHENI_DATA_DIR}/maintenance.flag` →
       every URL serves the 503 maintenance page *even with the app stopped*
       (`launchctl kill SIGSTOP` is overkill; just `launchctl bootout` the app
       job and check). Remove the flag, service returns. No restart needed.
-- [ ] **LLM reachable**: `curl -fsS "$PHENI_LLM_BASE_URL/models"` (or the
-      server's equivalent) answers; then run one full conversation and watch
-      for the degraded static form (circuit breaker open).
+- [ ] **LLM reachable**: `curl -fsS "$PHENI_LLM_BASE_URL/models"` answers
+      (llama-server from `com.pheni.llm`); then run one full conversation and
+      watch for the degraded static form (circuit breaker open).
+- [ ] **No prompt text in the model log**: after that conversation,
+      `grep -c '<a word you typed>' {$PHENI_DATA_DIR}/logs/llm.log` is 0.
 - [ ] **/status (health) check**: `curl -fsS http://127.0.0.1:8088/healthz`
       through Caddy, and the same via the Funnel URL.
 - [ ] **Funnel on**: `tailscale funnel status` shows the public URL; see
