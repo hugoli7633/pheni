@@ -9,6 +9,11 @@ One public system prompt per LLM-using state of the task state machine
 | `categorize.md` | CATEGORIZE | `categorize_schema()` (ids from `config/categories.yaml`) |
 | `anonymize.md` | ANONYMIZE (opinions and FEEDBACK) | `AnonymizeOutput` |
 
+The representative's CLI has its own prompts, also public: `summarize.md`
+(`pheni summarize`, local LLM) and `draft/{ja,zh}.md` (`pheni draft`, sent to
+the Anthropic API from the representative's computer only, never from the chat
+service; `{{kind}}` is filled by code with the agenda / letter label).
+
 INTAKE, CONFIRM, SUBMIT, STATUS and FEEDBACK entry do not call the LLM.
 The LLM fills only the schema and never chooses the next state.
 
