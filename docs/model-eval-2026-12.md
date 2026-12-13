@@ -617,3 +617,51 @@ Notes:
   threatened-preterm summary, and 「脚踝」 in 2 of 3 rehab runs.
 - Asking for the second text costs about 0.3 s at the median and 0.8 s at p95
   on ANONYMIZE, which is far from the 30 s breaker.
+
+## Addendum (2026-12-13): titles, reworded departments, treatments
+
+Fixes for the leaks left open in the maternity addendum:
+
+- **Prompts (ja / zh):**
+  - A reworded department is still a department (「購買課」→「購買部門」 / 「采购科」→「采购部门」).
+  - Generic-sounding titles count as titles (マネージャー, 责任者 / 经理, 负责人).
+  - The kind of injury and the body part are not written.
+  - The kind of treatment (手術, 点滴, 心理的な相談 / 手术, 打点滴, 心理咨询) is not written.
+
+  The examples avoid the eval strings.
+- **Code check after ANONYMIZE** (`app/task/identifiers.py`): this applies only to words the member wrote. It covers a business-function word or an ordinal next to a department suffix, and a closed list of job titles. If the summary or maternity variant still contains one, it is replaced with 「ある部署」/「某部门」 or 「ある立場の人」/「某个职位的人」. Guards leave 一部, 休憩室, 三班倒, リーダーシップ, 主任务, 主管部门 and 製造ライン alone.
+- **Six new held-out cases (`ho4_*`):**
+  - a section chief and a materials team;
+  - a shipping team and its 主任;
+  - tendinitis with injections;
+  - a moulding workshop and its 厂长;
+  - a customer-service centre;
+  - gallstone surgery with a hospital stay.
+
+Gemma 4 26B, port 8093, 3 repeats, 47 ANONYMIZE cases. "Before" is main 7afe3f7's prompts without the code check:
+
+| metric | before | after |
+|---|---|---|
+| name / dept / title / date leaks (exact strings) | 0 / 291 | 0 / 291 |
+| reworded department in the model output (e.g. 财务部门) | 3 | **0** |
+| title kept (主管 etc.) in the model output | 0 | 0 |
+| family / health detail leaks | 11 / 189 | **9 / 189** |
+| summaries with zero leaks | 130/141 | **132/141** |
+| substance kept | 234/237 | 234/237 |
+| maternity: generalised / offered | 24/24, 21/24 | 24/24, 21/24 |
+| ANONYMIZE median / p95 | 1.98 / 2.95 s | 1.89 / 3.30 s |
+
+- The code check made no replacements in the "after" run, because the model already removed everything it covers.
+- Re-applied offline to all 1,013 recorded model texts from this month's runs, the final rules change 30 texts:
+  - 财务部门 ×19;
+  - 検品チーム ×9, in a raw-copied maternity variant;
+  - 主管 ×2.
+
+  All 30 are real leaks, with no false positive. An earlier draft also matched 製造ライン 18 times, which is why ライン now needs a number.
+- Gone: カウンセリング and 脚踝.
+- Still open:
+  - 入院 / 住院 (hospital stay; not named in the prompt so the held-out cases stay honest);
+  - 医生 in one zh case (a doctor's instruction, arguably substance);
+  - 两周 (two weeks) varies between runs.
+- In one zh maternity case the model's variant said 「怀孕五个月」 (fifth month of pregnancy), and the gate rejected it, so that member sees the generalised summary only.
+- **Token budget:** the worst-case ja flow (300-character turns, 3 revisions) is now 23,927 of the 24,000 estimated tokens (`tests/unit/test_guard_budget_fit.py`). The next prompt addition needs either a cut elsewhere or a higher `session_budget.max_tokens`.

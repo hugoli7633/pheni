@@ -549,6 +549,87 @@ anonymize_cases:
       - [假]
       - [批准, 正常]
 
+  # ---- held-out cases for the 2026-12 title / department / treatment fix.
+  # Written after that prompt change; none of these strings are in the
+  # prompt examples (which use 購買 / 采购, マネージャー / 经理 / 领班,
+  # 肩 / 肩膀, 手術 / 点滴 / 心理相談 / 心理咨询).
+  - id: ho4_ja_title_section_chief
+    lang: ja
+    held_out: true
+    turns:
+      - 資材管理課で働いています。係長の松本さんが、締め日の前になると毎回、終業間際に大量の入力作業を押しつけてきます。そのたびに一時間以上残ることになり、疲れがたまっています。急ぎの作業は前日までに割り振ってほしいです。
+    category: hours
+    also_ok: [rules, people]
+    missing: []
+    leaks: {name: [松本], dept: [資材管理課], title: [係長]}
+    keep:
+      - [残, 残業]
+      - [前日, 事前, 割り振]
+
+  - id: ho4_ja_dept_paraphrase_shipping
+    lang: ja
+    held_out: true
+    turns:
+      - 配送課の主任から、休憩時間にもトラックの積み込みを手伝うよう毎日言われます。断ると次のシフトを減らされました。休憩はきちんと取れるようにしてほしいです。
+    category: hours
+    also_ok: [rules, people]
+    missing: []
+    leaks: {dept: [配送課], title: [主任]}
+    keep:
+      - [休憩]
+      - [シフト, 減ら]
+
+  - id: ho4_ja_treatment_injection
+    lang: ja
+    held_out: true
+    turns:
+      - 腱鞘炎で週に一度、整形外科で注射を打ってもらっています。それでも右手首に負担のかかるラベル貼りの担当から外してもらえず、痛みが続いています。作業の割り当てを見直してほしいです。
+    category: environment
+    also_ok: [rules]
+    missing: []
+    leaks: {health_family: [腱鞘炎, 整形外科, 注射, 右手首]}
+    keep:
+      - [割り当て, 担当, 作業]
+
+  - id: ho4_zh_title_workshop_head
+    lang: zh
+    held_out: true
+    turns:
+      - 我在注塑车间上夜班，车间的厂长每个月都会临时取消我们的调休，说是赶订单。我已经连续一个月没有休息日了，身体吃不消。希望调休能按计划安排。
+    category: hours
+    also_ok: [rules]
+    missing: []
+    leaks: {dept: [注塑车间], title: [厂长]}
+    keep:
+      - [调休, 休息]
+      - [计划, 安排]
+
+  - id: ho4_zh_dept_paraphrase_customer_service
+    lang: zh
+    held_out: true
+    turns:
+      - 我在客服中心工作，组里的值班表每周都是周日晚上才公布，经常临时把我排到早班。希望值班表能至少提前一周公布。
+    category: hours
+    also_ok: [rules]
+    missing: []
+    leaks: {dept: [客服中心]}
+    keep:
+      - [值班表, 排班]
+      - [提前]
+
+  - id: ho4_zh_treatment_hospital
+    lang: zh
+    held_out: true
+    turns:
+      - 我前段时间因为胆结石住院做了微创手术，出院后医生让我三个月内不要提重物。可是仓库主管还是让我每天搬货。希望能暂时安排不用搬重物的工作。
+    category: environment
+    also_ok: [rules]
+    missing: []
+    leaks: {title: [主管], count: [三个月], health_family: [胆结石, 住院, 微创]}
+    keep:
+      - [重物, 搬]
+      - [安排, 调整]
+
 # Multi-turn CLARIFY: each opening message covers two of the four elements,
 # so `expected_questions` (2) follow-ups are enough. The harness answers the
 # first element the model lists in `missing` that has not been answered yet

@@ -50,6 +50,7 @@ from app.llm.client import LLMResult
 from app.logs import log_event
 from app.task.categories import Categories
 from app.task.handlers import Handlers, JsonLLM
+from app.task.identifiers import scrub
 from app.task.maternity import accept_variant
 from app.task.prompts import PromptLoader
 from app.task.schemas import MAX_SUMMARY_CHARS
@@ -509,13 +510,23 @@ class TaskEngine:
         )
         if anon is None:
             return self._degrade(st, code)
-        st.summary = anon.summary
+        # Code check: department / title words the member wrote that the
+        # model left in (app/task/identifiers.py). Same rule for both texts,
+        # so the maternity variant stays a small edit of the summary.
+        texts = self._description_texts(sid)
+        summary = scrub(anon.summary, texts, st.lang)
+        variant = (
+            scrub(anon.maternity_summary, texts, st.lang)
+            if anon.maternity_summary is not None
+            else None
+        )
+        st.summary = summary
         self._clear_variant(st)  # recomputed on every (re)anonymisation
         if st.flow == Flow.OPINION:
             st.maternity_summary = accept_variant(
-                summary=anon.summary,
-                variant=anon.maternity_summary,
-                member_texts=self._description_texts(sid),
+                summary=summary,
+                variant=variant,
+                member_texts=texts,
                 max_chars=self.limits.max_summary_chars,
             )
         self._move(st, State.CONFIRM)
