@@ -1,11 +1,39 @@
 <h1>{{ t.confirm.heading }}</h1>
 <p>{{ t.confirm.intro }}</p>
+{% set category_label %}{% for c in categories %}{% if c.id == reply.category %}{{ c.label }}{% endif %}{% endfor %}{% endset %}
+{% if reply.maternity_summary %}
+{# Pregnancy / maternity choice (app/task/maternity.py). Both texts are shown in
+   full; only the selected one is submitted. Default: generalised. Works without
+   JavaScript: the radios are part of the confirm form. #}
+<form method="post" action="/confirm" hx-post="/confirm" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+  <fieldset class="variant-choice" aria-describedby="variant-tradeoff variant-note">
+    <legend>{{ t.confirm.variant_legend }}</legend>
+    <p id="variant-tradeoff" class="hint">{{ t.confirm.variant_tradeoff }}</p>
+    <label class="variant"><input type="radio" name="variant" value="general"{% if not reply.keep_maternity %} checked{% endif %}>
+      <span class="variant-body"><span class="variant-title">{{ t.confirm.variant_general }}</span>
+      <span class="summary">{{ reply.summary }}</span></span></label>
+    <label class="variant"><input type="radio" name="variant" value="maternity"{% if reply.keep_maternity %} checked{% endif %}>
+      <span class="variant-body"><span class="variant-title">{{ t.confirm.variant_maternity }}</span>
+      <span class="summary">{{ reply.maternity_summary }}</span></span></label>
+    <p id="variant-note" class="hint">{{ t.confirm.variant_note }}</p>
+  </fieldset>
+  {% if flow == "opinion" and reply.category %}
+  <dl class="summary-card">
+    <dt>{{ t.confirm.category_label }}</dt>
+    <dd>{{ category_label }}</dd>
+  </dl>
+  {% endif %}
+  <button type="submit" name="action" value="confirm" class="primary" data-autofocus>{{ t.confirm.confirm }}</button>
+  {% include "_busy.html" %}
+</form>
+{% else %}
 <dl class="summary-card">
   <dt>{{ t.confirm.summary_label }}</dt>
   <dd class="summary">{{ reply.summary }}</dd>
   {% if flow == "opinion" and reply.category %}
   <dt>{{ t.confirm.category_label }}</dt>
-  <dd>{% for c in categories %}{% if c.id == reply.category %}{{ c.label }}{% endif %}{% endfor %}</dd>
+  <dd>{{ category_label }}</dd>
   {% endif %}
 </dl>
 {% if reply.degraded %}<p class="hint">{{ t.confirm.degraded_note }}</p>{% endif %}
@@ -14,6 +42,7 @@
   <button type="submit" name="action" value="confirm" class="primary" data-autofocus>{{ t.confirm.confirm }}</button>
   {% include "_busy.html" %}
 </form>
+{% endif %}
 <form method="post" action="/confirm" hx-post="/confirm" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button, find textarea">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
   <fieldset>

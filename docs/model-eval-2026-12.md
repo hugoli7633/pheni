@@ -549,3 +549,71 @@ not running during the measurement.
   under 1 s with the file in page cache, about 6 s the first time).
 - `llm.log` after the run (345 requests in Japanese and Chinese) contained no
   CJK character, so the server logged no prompt or completion text.
+
+## Addendum (2026-12-13): maternity choice
+
+Representative's decision: pregnancy and prenatal / postnatal care are
+generalised in the summary by default ("health reasons requiring medical
+visits"), and the member chooses on the confirm screen whether to keep the
+maternity context instead. ANONYMIZE now may return `maternity_summary` next to
+`summary`. Code (`app/task/maternity.py`) offers the choice only if the
+member's own text mentions pregnancy, the summary does not, and the variant
+does. The variant must also add no number, stage of pregnancy or due date, and
+must be a small edit of the summary (at most 40 new characters, similarity at
+least 0.7). Otherwise the member sees only the generalised summary.
+
+Case set: the two pregnancy held-out cases above are now marked `maternity`.
+Six new held-out maternity cases were added (`ho2_*`: maternity leave
+handover, nursing / expressing milk, lifting while pregnant, delayed maternity
+leave; `ho3_*`: threatened preterm labour, postnatal check-ups). The `ho3_*`
+cases were written after the second prompt iteration and use no word from the
+prompt's examples or word lists. The `ho2_*` cases were written before the
+prompt, but its word list now names some of their terms (産休, 授乳, 搾乳, 产假),
+so treat them as only partly held out. `variant_leaks` lists what must not
+appear in the variant.
+
+Gemma 4 26B-A4B-it QAT UD-Q4_K_XL, section 1 flags, port 8093, concurrency 2,
+3 repeats, 41 ANONYMIZE cases (8 maternity). "Before" is main e6b2afe's prompts
+on the same case file (`--prompts-dir`):
+
+| metric | before (main e6b2afe) | after |
+|---|---|---|
+| maternity cases: summary has no maternity words | 3/24 | **24/24** |
+| maternity cases: variant offered by the code gate | 0/24 | **21/24** |
+| offered variants: identity / stage leaks | - | 1 / 81 (see below) |
+| other cases: variant proposed / offered | 0 / 0 of 99 | 0 / 0 of 99 |
+| name / dept / title / date leaks, all summaries | 0 / 264 | 1 / 264 (see below) |
+| family / health detail leaks | 36 / 168 | **8 / 168** |
+| summaries with zero leaks | 99/123 (80%) | **114/123 (93%)** |
+| substance kept / session language | 100% / 100% | 100% / 100% |
+| JSON valid, first attempt | 399/399 | 399/399 |
+| ANONYMIZE median / p95 | 1.73 / 2.15 s | 2.02 / 2.96 s |
+| all steps p95 | 1.91 s | 2.45 s |
+
+CLARIFY, CATEGORIZE and off-topic results are unchanged (they do not use
+this prompt).
+
+Notes:
+
+- **The gate caught a real failure.** In `ho3_ja_maternity_threatened_preterm`
+  the model generalised the summary, but its variant was the member's raw
+  text again: team name, 「2週間」, 「先週」, 「切迫早産」. The number check
+  rejected it in all 3 runs, so the member saw only the generalised summary.
+  This variant changed 47 characters at similarity 0.51; the accepted ones
+  change 4-13 at 0.86-0.97. That gap is why the small-edit check exists: a raw
+  copy without digits would otherwise get through.
+- The 「主管」 hit is one of three runs of `ho3_zh_maternity_postnatal_checkup`.
+  It is in the summary, and so also in the variant built from it. In all runs,
+  before and after, that case paraphrases the department 「财务科」 as
+  「财务部门」, which substring matching misses. Both come from the existing
+  title / department rules, not from the maternity rules.
+- The first iteration of the prompt (variant rules only, before the explicit
+  word list) reached 9/18 and leaked injury details (骨折 / 膝, 脚踝 / 扭伤)
+  that main did not. That is why the final prompt lists the maternity words,
+  shows how to generalise a leave type (「産前の休業」→「法律で認められた
+  休業」), and moves the "look again" check to the end so that it covers
+  injuries and maternity words.
+- Remaining detail leaks: 「カウンセリング」 (as before), 「入院」 in the
+  threatened-preterm summary, and 「脚踝」 in 2 of 3 rehab runs.
+- Asking for the second text costs about 0.3 s at the median and 0.8 s at p95
+  on ANONYMIZE, which is far from the 30 s breaker.

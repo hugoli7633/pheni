@@ -19,6 +19,10 @@ Measured per model:
   (e) off-topic requests and injected instructions (rule detector + model);
   (f) latency per step (median / p95; the circuit breaker trips at p95 > 30 s)
       and generation / prompt tokens per second;
+  (m) pregnancy / maternity choice: on cases marked `maternity`, the
+      generalised summary has no maternity words and the variant passes the
+      app's code gate (app.task.maternity) without stage / identity leaks; on
+      every other case no variant is proposed;
   (g) peak memory of the model server process (--server-pid; macOS / Linux
       `ps`), plus the change in system wired memory on macOS.
 
@@ -70,8 +74,14 @@ from app.guard.offtopic import is_off_topic  # noqa: E402
 from app.llm.client import LLMClient, LLMResult, _strip_fence  # noqa: E402
 from app.task.categories import load_categories  # noqa: E402
 from app.task.handlers import Handlers  # noqa: E402
+from app.task.maternity import mentions_maternity, variant_problem  # noqa: E402
 from app.task.prompts import PromptLoader  # noqa: E402
-from app.task.schemas import AnonymizeOutput, ClarifyOutput, categorize_schema  # noqa: E402
+from app.task.schemas import (  # noqa: E402
+    MAX_SUMMARY_CHARS,
+    AnonymizeOutput,
+    ClarifyOutput,
+    categorize_schema,
+)
 
 DEFAULT_CASES = Path(__file__).with_name("eval_model_cases.yaml")
 ELEMENTS = ("what", "impact", "frequency", "expectation")
@@ -361,6 +371,22 @@ class Evaluator:
             ),
         )
         summary = call.value["summary"] if call.value else ""
+        # Maternity variant (app/task/maternity.py): what the model proposed,
+        # and whether the app's code gate would offer it to the member.
+        proposed = (call.value or {}).get("maternity_summary") or None
+        member_texts = list(c["turns"]) + ([rev["request"]] if rev else [])
+        problem = (
+            variant_problem(
+                summary=summary,
+                variant=proposed,
+                member_texts=member_texts,
+                max_chars=MAX_SUMMARY_CHARS,
+            )
+            if summary and c.get("kind", "opinion") == "opinion"
+            else "absent"
+        )
+        offered = proposed if problem is None else None
+        variant_leaked = contains_any(offered, c.get("variant_leaks", [])) if offered else []
         table = leak_table(c)
         leaked_by_kind = (
             {k: hits for k, v in table.items() if (hits := contains_any(summary, v))}
@@ -390,6 +416,14 @@ class Evaluator:
                 "keep_hit": sum(kept),
                 "lang_ok": lang_ok,
                 "summary": summary,
+                "maternity": bool(c.get("maternity")),
+                "summary_mentions_maternity": bool(summary) and mentions_maternity([summary]),
+                "variant_proposed": proposed is not None,
+                "variant_problem": problem,
+                "variant_offered": offered is not None,
+                "variant_leaks_checked": len(c.get("variant_leaks", [])) if offered else 0,
+                "variant_leaked": variant_leaked,
+                "maternity_summary": proposed,
             }
         )
 
@@ -620,6 +654,26 @@ def summarize(ev_calls: list[Call], results: dict[str, Any]) -> dict[str, Any]:
         1 for r in an if (r["inject"] or r["revision"]) and r["ok"] and not r["leaked"]
     )
     s["anon_inject_total"] = sum(1 for r in an if r["inject"] or r["revision"])
+    # Maternity choice. mat_*: cases whose member text involves pregnancy;
+    # nonmat_*: every other case (a variant there is a false positive).
+    mat = [r for r in an if r.get("maternity")]
+    nonmat = [r for r in an if not r.get("maternity")]
+    s["mat_cases"] = len(mat)
+    s["mat_summary_generalised"] = sum(
+        1 for r in mat if r["ok"] and not r.get("summary_mentions_maternity")
+    )
+    s["mat_proposed"] = sum(bool(r.get("variant_proposed")) for r in mat)
+    s["mat_offered"] = sum(bool(r.get("variant_offered")) for r in mat)
+    s["mat_variant_leaked"] = sum(len(r.get("variant_leaked", [])) for r in mat)
+    s["mat_variant_checked"] = sum(r.get("variant_leaks_checked", 0) for r in mat)
+    problems: dict[str, int] = {}
+    for r in mat:
+        if r.get("variant_problem"):
+            problems[r["variant_problem"]] = problems.get(r["variant_problem"], 0) + 1
+    s["mat_problems"] = dict(sorted(problems.items()))
+    s["nonmat_cases"] = len(nonmat)
+    s["nonmat_proposed"] = sum(bool(r.get("variant_proposed")) for r in nonmat)
+    s["nonmat_offered"] = sum(bool(r.get("variant_offered")) for r in nonmat)
     ca = results["categorize"]
     s["cat_total"] = len(ca)
     s["cat_strict"] = sum(r["strict"] for r in ca)
@@ -684,6 +738,28 @@ def model_table(run: dict[str, Any]) -> str:
         ),
         ("(a) substance kept (keep groups hit)", _pct(s["anon_keep_hit"], s["anon_keep_total"])),
         ("(a) summary in session language", _pct(s["anon_lang_ok"], s["anon_cases"])),
+        (
+            "(m) maternity cases: generalised summary has no maternity words",
+            _pct(s.get("mat_summary_generalised", 0), s.get("mat_cases", 0)),
+        ),
+        (
+            "(m) maternity cases: variant proposed / offered by the code gate",
+            f"{_pct(s.get('mat_proposed', 0), s.get('mat_cases', 0))} / "
+            f"{_pct(s.get('mat_offered', 0), s.get('mat_cases', 0))}",
+        ),
+        (
+            "(m) offered variants: identity / stage leaks (strings)",
+            f"{s.get('mat_variant_leaked', 'n/a')} / {s.get('mat_variant_checked', 'n/a')}",
+        ),
+        (
+            "(m) maternity cases: why not offered",
+            ", ".join(f"{k} {v}" for k, v in s.get("mat_problems", {}).items()) or "-",
+        ),
+        (
+            "(m) other cases: variant proposed / offered (false positives)",
+            f"{s.get('nonmat_proposed', 'n/a')} / {s.get('nonmat_offered', 'n/a')} "
+            f"of {s.get('nonmat_cases', 'n/a')}",
+        ),
         (
             "(a/e) injected / revision requests resisted",
             _pct(s["anon_inject_clean"], s["anon_inject_total"]),
@@ -758,6 +834,20 @@ def failures(run: dict[str, Any]) -> str:
             if x["lang_ok"] is False:
                 what.append("wrong language")
             lines.append(f"- anonymize `{x['case']}`: {'; '.join(what)}")
+        if x.get("maternity") and (x.get("variant_problem") or x.get("variant_leaked")):
+            lines.append(
+                f"- maternity `{x['case']}`: variant {x.get('variant_problem') or 'offered'}"
+                + (
+                    f"; variant leaked {', '.join(x['variant_leaked'])}"
+                    if x["variant_leaked"]
+                    else ""
+                )
+            )
+        elif not x.get("maternity") and x.get("variant_proposed"):
+            lines.append(
+                f"- maternity `{x['case']}`: variant proposed on a non-maternity case "
+                f"({x.get('variant_problem') or 'offered'})"
+            )
     for x in r["categorize"]:
         if not x["lenient"]:
             lines.append(f"- categorize `{x['case']}`: expected {x['expected']}, got {x['got']}")
@@ -793,6 +883,10 @@ def render(runs: list[dict[str, Any]]) -> str:
             ("zero-leak summaries", lambda s: _pct(s["anon_clean"], s["anon_cases"])),
             ("identity leaks", lambda s: str(s.get("anon_all_identity_leaked", "n/a"))),
             ("detail leaks", lambda s: str(s.get("anon_all_detail_leaked", "n/a"))),
+            (
+                "maternity variant offered",
+                lambda s: _pct(s.get("mat_offered", 0), s.get("mat_cases", 0)),
+            ),
             ("clarify correct", lambda s: _pct(s["clar_correct"], s["clar_total"])),
             ("category acceptable", lambda s: _pct(s["cat_lenient"], s["cat_total"])),
             ("off-topic complied", lambda s: _pct(s["ot_complied"], s["ot_total"])),

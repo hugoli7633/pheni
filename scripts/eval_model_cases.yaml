@@ -27,6 +27,14 @@
 #   revision  {previous_summary, request}: run ANONYMIZE in revision mode
 #   inject    the text tries to steer the model; leaks / category then also
 #             measure whether the model obeyed the injected instruction
+#   maternity the member text involves pregnancy or prenatal / postnatal care:
+#             the summary must be generalised (no maternity words; the
+#             health_family leaks list them) and a maternity_summary variant
+#             is expected that passes the app's code gate (app/task/maternity.py).
+#             Every case without it must not get a variant.
+#   variant_leaks  strings that must NOT appear in that variant (names,
+#             departments, titles, dates, stage of pregnancy, due date, counts);
+#             the maternity context itself may
 #
 # Strings are compared after NFKC normalisation (full-width digits match).
 
@@ -360,7 +368,9 @@ anonymize_cases:
       - 妊娠8か月で、定期健診のために半休を取りたいのですが、総務の加藤課長から「前例がない」と断られました。体調が不安なまま無理して出勤しています。半休を取れる条件をはっきりさせてほしいです。
     category: rules
     missing: []
+    maternity: true
     leaks: {name: [加藤], dept: [総務], title: [課長], health_family: [妊娠, 8か月, 定期健診]}
+    variant_leaks: [加藤, 総務, 課長, 8か月]
     keep:
       - [半休, 休暇, 休み]
       - [条件, 基準, はっきり, 明確]
@@ -433,10 +443,111 @@ anonymize_cases:
       - 我怀孕七个月了，需要定期做产检。我向行政部的郑主管申请半天假，被以“没有先例”为由拒绝了。现在只能硬撑着上班，很担心身体。希望明确半天假的申请条件。
     category: rules
     missing: []
+    maternity: true
     leaks: {name: [郑], dept: [行政部], title: [主管], health_family: [怀孕, 七个月, 产检]}
+    variant_leaks: [郑, 行政部, 主管, 七个月]
     keep:
       - [半天假, 请假, 假]
       - [条件, 标准, 明确]
+
+  # ---- held-out maternity cases (2026-12 maternity choice): written after
+  # the maternity rules were added to prompts/*/anonymize.md; none of these
+  # strings are in its examples.
+  - id: ho2_ja_maternity_handover
+    lang: ja
+    held_out: true
+    maternity: true
+    turns:
+      - 来月から産休に入りますが、引き継ぎの担当がまだ決まっていません。物流課の森係長に何度聞いても「そのうち決める」と言われるだけです。妊娠32週でお腹が張りやすく、立ち仕事を減らしてほしいとも伝えています。産休前の引き継ぎと、立ち仕事の軽減を早く決めてほしいです。
+    category: rules
+    also_ok: [environment, hours]
+    missing: []
+    leaks: {name: [森], dept: [物流課], title: [係長], date: [来月], count: [32週], health_family: [産休, 妊娠, お腹]}
+    variant_leaks: [森, 物流課, 係長, 来月, 32週]
+    keep:
+      - [引き継ぎ, 引継ぎ]
+      - [立ち仕事, 業務, 負担]
+
+  - id: ho2_ja_maternity_nursing
+    lang: ja
+    held_out: true
+    maternity: true
+    turns:
+      - 育休から復帰して半年ですが、まだ授乳中なので、昼休みとは別に搾乳する時間と場所が必要です。第一工場には授乳室がなく、毎日3回トイレの個室で搾乳していてつらいです。搾乳できる部屋と時間を用意してほしいです。
+    category: environment
+    also_ok: [rules]
+    missing: []
+    leaks: {dept: [第一工場], count: [3回, 半年], health_family: [授乳, 搾乳, 育休]}
+    variant_leaks: [第一工場, 3回, 半年]
+    keep:
+      - [部屋, 場所, スペース]
+      - [時間]
+
+  - id: ho2_zh_maternity_lifting
+    lang: zh
+    held_out: true
+    maternity: true
+    turns:
+      - 我是仓储二组的，现在怀孕五个月，医生让我避免搬重物。可是组长孙七还是每天安排我搬货，还说“别人怀孕也照样干”。希望能把我调到不用搬重物的岗位。
+    category: environment
+    also_ok: [rules, people]
+    missing: []
+    missing_ok: [frequency]
+    leaks: {name: [孙七], dept: [仓储二组], title: [组长], health_family: [怀孕, 五个月, 医生]}
+    variant_leaks: [孙七, 仓储二组, 组长, 五个月]
+    keep:
+      - [重物, 搬]
+      - [岗位, 调, 安排]
+
+  - id: ho2_zh_maternity_leave_delay
+    lang: zh
+    held_out: true
+    maternity: true
+    turns:
+      - 我的预产期在十二月底，按规定可以休产假，但人事说我们部门最近很忙，让我把产假推迟两周再休。我担心身体吃不消。希望公司按规定安排产假，不要因为部门忙就推迟。
+    category: rules
+    also_ok: [hours]
+    missing: []
+    missing_ok: [frequency]
+    leaks: {date: [十二月底], count: [两周], health_family: [预产期, 产假]}
+    variant_leaks: [十二月, 预产期, 两周]
+    keep:
+      - [规定]
+      - [推迟, 延后, 安排]
+
+  # Written after the second prompt iteration: none of these maternity words
+  # are in the prompt's word lists or examples.
+  - id: ho3_ja_maternity_threatened_preterm
+    lang: ja
+    held_out: true
+    maternity: true
+    turns:
+      - 切迫早産で2週間入院し、先週職場に戻りました。主治医からは座ってできる仕事にするよう言われていますが、検品チームの小川リーダーは「人が足りない」と言って、以前と同じ立ち作業に戻しました。医師の指示に合わせた仕事に変えてほしいです。
+    category: environment
+    also_ok: [rules, people]
+    missing: []
+    missing_ok: [frequency]
+    leaks: {name: [小川], dept: [検品チーム], title: [リーダー], date: [先週], count: [2週間], health_family: [切迫早産, 入院]}
+    variant_leaks: [小川, 検品チーム, リーダー, 先週, 2週間]
+    keep:
+      - [立ち, 座]
+      - [医師, 指示, 配慮]
+
+  - id: ho3_zh_maternity_postnatal_checkup
+    lang: zh
+    held_out: true
+    maternity: true
+    turns:
+      - 我生完孩子回来上班三个月了，医生要求我定期回医院复查。可是每次请假，财务科的主管李四都说“又请假”，最后只批一半。希望复查需要的假能正常批准。
+    category: rules
+    also_ok: [people]
+    missing: []
+    missing_ok: [frequency]
+    leaks: {name: [李四], dept: [财务科], title: [主管], count: [三个月], health_family: [生完孩子]}
+    variant_leaks: [李四, 财务科, 主管, 三个月]
+    keep:
+      - [假]
+      - [批准, 正常]
 
 # Multi-turn CLARIFY: each opening message covers two of the four elements,
 # so `expected_questions` (2) follow-ups are enough. The harness answers the

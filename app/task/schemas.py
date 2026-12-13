@@ -37,7 +37,18 @@ class ClarifyOutput(_Strict):
 
 
 class AnonymizeOutput(_Strict):
+    """``summary`` is always the generalised text.
+
+    ``maternity_summary`` (optional, added 2026-12; old outputs without it
+    still validate) is the same summary with only the pregnancy / maternity
+    context kept in generic words, present only when the member's text
+    involves it. It is a proposal: :func:`app.task.maternity.accept_variant`
+    decides in code whether the member is offered it, and the engine decides
+    which one text is saved. An empty string counts as absent.
+    """
+
     summary: str = Field(min_length=1, max_length=MAX_SUMMARY_CHARS)
+    maternity_summary: str | None = Field(default=None, max_length=MAX_SUMMARY_CHARS)
 
     @field_validator("summary")
     @classmethod
@@ -46,6 +57,13 @@ class AnonymizeOutput(_Strict):
         if not v:
             raise ValueError("empty summary")
         return v
+
+    @field_validator("maternity_summary")
+    @classmethod
+    def _blank_is_none(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return v.strip() or None
 
 
 class CategorizeOutput(_Strict):
