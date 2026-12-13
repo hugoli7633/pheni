@@ -34,13 +34,14 @@ member the URL. Every item is either a command to run or a thing to verify.
   reboot the services do **NOT** come back by themselves. Two options; the
   representative decides which one this machine lives with:
 
-  - **(a) Keep FileVault, accept a manual unlock after power loss
-    (recommended).** `sudo pmset -a autorestart 1` still powers the machine
-    back on, but it parks at the unlock screen until someone types the
+  - **(a) Keep FileVault, accept a manual unlock after power loss** (the
+    alternative; not chosen). `sudo pmset -a autorestart 1` still powers the
+    machine back on, but it parks at the unlock screen until someone types the
     password. For *planned* restarts use `sudo fdesetup authrestart`, which
     stores the unlock token for exactly one boot. The UPS above reduces how
     often the unplanned case happens at all.
-  - **(b) Disable FileVault and enable automatic login.** The machine comes
+  - **(b) Disable FileVault and enable automatic login — CHOSEN (decided by
+    the representative).** The machine comes
     all the way back with nobody present, but at-rest protection is weakened:
     on disk there is only the outbox ciphertext and the hash-only ticket
     index — but the age **public** key and the 0600 env file are on disk in
@@ -52,9 +53,12 @@ member the URL. Every item is either a command to run or a thing to verify.
 
 ## 2. Disk and network security
 
-- [ ] **FileVault on** (full-disk encryption — the outbox ciphertext at rest is
-  not the only data on this disk): System Settings → Privacy & Security →
-  FileVault, or `sudo fdesetup status` to verify it is *On*.
+- [ ] **FileVault off** (decided: option b, see section 1 — the service must
+  come back by itself after a power cut, so the disk stays in the clear):
+  System Settings → Privacy & Security → FileVault, or `sudo fdesetup status`
+  to verify it is *Off*.
+- [ ] **Automatic login on**: System Settings → Users & Groups →
+  **Automatically log in as** is set to the service user.
 - [ ] **Firewall on**: System Settings → Network → Firewall, or
   `sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate on`.
   Nothing needs to be opened manually: the only inbound path is Tailscale.
