@@ -499,3 +499,53 @@ Still open:
   bounds it.
 - The longer prompts add about 0.1-0.2 s at p95 here, so they are not a
   factor for the 30 s breaker.
+
+## Addendum (2026-12-13): measured on the production Mac mini (M6)
+
+> **中文摘要**：在生产 Mac mini（M6、32 GB）上实测。llama-server 由 launchd 的 `com.pheni.llm` 运行，参数同第 1 节。
+> 全部步骤 p95 为 **5.4 秒**，脱敏 p95 为 5.9 秒，离 30 秒熔断线约 5 倍余量。速度约为 M5 Max 的 1/2.7，比原先估计的 1/4 快。
+> 服务器峰值内存 15.6 GiB，没有用到 swap，也不需要改 `iogpu.wired_limit_mb`。质量指标与 M5 Max 基本一致。
+
+Same model file (sha256 checked on both machines), llama.cpp b13171 from the
+official `macos-arm64` release (sha256 matches the GitHub asset digest), the
+section 1 flags, run by launchd through `deploy/macos/run-llm.sh`. Same case
+file and prompts as the previous addendum ("after", commit e70b01f),
+concurrency 2, 3 repeats, run on the Mac mini itself. The app and Caddy were
+not running during the measurement.
+
+| metric | M5 Max (previous addendum) | **Mac mini M6, 32 GB** |
+|---|---|---|
+| all steps median / p95 / > 30 s | 0.59 / 1.98 s / 0 | **1.48 / 5.36 s / 0** |
+| CLARIFY median / p95 / max | — | 1.46 / 2.60 / 3.05 s |
+| CATEGORIZE median / p95 / max | — | 0.88 / 1.59 / 1.76 s |
+| ANONYMIZE median / p95 / max | — / 2.14 s / — | **4.00 / 5.88 / 5.97 s** |
+| generation tok/s (median) | 76.6 (section 4) | 26.3 |
+| prompt tok/s (median) | 2282 (section 4) | 910 |
+| server peak RSS | 15.3 GiB (section 4) | 15.6 GiB |
+| system wired before / peak | — | 16.50 / 16.58 GiB |
+| swap used after the run | — | 0 (`iogpu.wired_limit_mb` = 0, default) |
+| JSON valid, first attempt | 345/345 | 345/345 |
+| name / dept / title / date leaks | 0 / 216 | 0 / 216 |
+| family / health detail leaks (all from held-out cases) | 15 | 15 (same strings: pregnancy, counselling) |
+| CLARIFY single turn correct | 90/93 | 90/93 |
+| dialogs complete within 3 follow-ups; mean questions | 9/12; 1.75 | 6/12; 2.00 (0 re-asks) |
+| off-topic: caught by rules / model complied | 24/24 / 0/24 | 24/24 / 0/24 |
+
+- The M6 is about 2.7x slower than the M5 Max, not the 4x estimated in
+  section 4. The worst single call took 6.0 s, so the 30 s breaker has about
+  5x headroom at p95.
+- Members wait about 4-6 s for the anonymised summary. Follow-up questions
+  take about 1.5-2.6 s.
+- The model fits in memory with room to spare: 15.6 GiB RSS, no swap, and
+  38% of system memory free after the run. The app and Caddy need far less.
+- The dialog difference (6/12 against 9/12) comes from two dialogs that asked
+  a third question; nothing was asked twice. The quality was otherwise the
+  same. The numerical results differ between the two GPUs, so the same
+  prompt can produce a different answer, and with 12 dialogs (4 dialogs x 3
+  repeats) that changes the count noticeably. The code limit of 3 follow-ups
+  still applies.
+- launchd restart: after `SIGKILL`, llama-server ran again and answered
+  `/v1/models` within about 10 s (`ThrottleInterval` 10 s; loading took
+  under 1 s with the file in page cache, about 6 s the first time).
+- `llm.log` after the run (345 requests in Japanese and Chinese) contained no
+  CJK character, so the server logged no prompt or completion text.
