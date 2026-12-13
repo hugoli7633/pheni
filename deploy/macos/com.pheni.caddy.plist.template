@@ -40,6 +40,10 @@
 	<true/>
 	<key>ThrottleInterval</key>
 	<integer>10</integer>
+	<!-- 077: launchd creates the log files below itself, before the wrapper's
+	     own umask applies; keep them owner-only too. -->
+	<key>Umask</key>
+	<integer>63</integer>
 	<key>StandardOutPath</key>
 	<string>/dev/null</string>
 	<key>StandardErrorPath</key>

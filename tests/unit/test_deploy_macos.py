@@ -170,6 +170,8 @@ def test_dry_run_renders_valid_plists_without_changing_home(
     assert caddy["StandardErrorPath"].endswith("/logs/caddy.log")
     assert caddy["EnvironmentVariables"]["PHENI_CADDY"]
     assert caddy["EnvironmentVariables"]["PHENI_ENV_FILE"].endswith("pheni.env")
+    # launchd creates the log files itself: owner-only (umask 077 = 63).
+    assert {label: p["Umask"] for label, p in by_label.items()} == dict.fromkeys(by_label, 63)
     llm = by_label["com.pheni.llm"]
     assert llm["KeepAlive"] is True and llm["RunAtLoad"] is True
     assert llm["ThrottleInterval"] == 10

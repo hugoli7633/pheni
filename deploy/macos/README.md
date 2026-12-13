@@ -104,7 +104,8 @@ exit 1, message without echoing values — when the env file:
 non-numeric or privileged `PHENI_LLM_PORT`, and a `PHENI_LLM_MODEL` with
 characters other than letters, digits and `. _ : -`.
 
-They also set `umask 077`, so anything the services create is owner-only.
+They also set `umask 077`, so anything the services create is owner-only, and
+the plists set `Umask` 077 so the log files launchd opens are owner-only too.
 
 ## Logs
 
