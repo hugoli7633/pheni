@@ -109,6 +109,13 @@ for label in $LABELS; do
 	# Idempotent: boot out a previous load first; failure just means it was
 	# not loaded.
 	launchctl bootout "gui/$UID_NUM/$label" 2>/dev/null || true
+	# bootout returns before a running job is gone; bootstrapping it again
+	# too early fails with "5: Input/output error". Wait up to 10 s.
+	tries=0
+	while launchctl print "gui/$UID_NUM/$label" >/dev/null 2>&1 && [ "$tries" -lt 20 ]; do
+		sleep 0.5
+		tries=$((tries + 1))
+	done
 	launchctl bootstrap "gui/$UID_NUM" "$LAUNCH_AGENTS_DIR/$label.plist"
 	printf 'loaded: %s\n' "$label"
 done
