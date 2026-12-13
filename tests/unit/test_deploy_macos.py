@@ -1,5 +1,5 @@
 """Tests for deploy/macos: plist templates, install.sh --dry-run rendering and
-the run-app.sh / run-caddy.sh env-file guards.
+the run-app.sh / run-caddy.sh / run-llm.sh env-file guards.
 
 Everything runs locally with a temporary HOME; nothing is loaded with
 launchctl (the dry-run path only prints the launchctl commands) and no
@@ -22,9 +22,12 @@ MACOS_DIR = REPO_ROOT / "deploy" / "macos"
 INSTALL_SH = MACOS_DIR / "install.sh"
 RUN_APP = MACOS_DIR / "run-app.sh"
 RUN_CADDY = MACOS_DIR / "run-caddy.sh"
+RUN_LLM = MACOS_DIR / "run-llm.sh"
+UNINSTALL_SH = MACOS_DIR / "uninstall.sh"
 
 APP_TEMPLATE = MACOS_DIR / "com.pheni.app.plist.template"
 CADDY_TEMPLATE = MACOS_DIR / "com.pheni.caddy.plist.template"
+LLM_TEMPLATE = MACOS_DIR / "com.pheni.llm.plist.template"
 
 RENDERED_PLIST = re.compile(r"^rendered: (\S+\.plist)$", re.MULTILINE)
 
@@ -90,6 +93,7 @@ def _run_wrapper(
     [
         (APP_TEMPLATE, ("__REPO__", "__DATA_DIR__", "__UV__", "__ENV_FILE__")),
         (CADDY_TEMPLATE, ("__REPO__", "__DATA_DIR__", "__CADDY__", "__ENV_FILE__")),
+        (LLM_TEMPLATE, ("__REPO__", "__DATA_DIR__", "__LLAMA_SERVER__", "__ENV_FILE__")),
     ],
 )
 def test_templates_contain_all_placeholders(template: Path, placeholders: tuple[str, ...]) -> None:
@@ -134,7 +138,7 @@ def test_dry_run_renders_valid_plists_without_changing_home(
     )
     assert result.returncode == 0, result.stderr
     paths = RENDERED_PLIST.findall(result.stdout)
-    assert len(paths) == 2, f"expected two rendered plists, got: {result.stdout}"
+    assert len(paths) == 3, f"expected three rendered plists, got: {result.stdout}"
 
     by_label = {}
     for raw in paths:
@@ -143,10 +147,17 @@ def test_dry_run_renders_valid_plists_without_changing_home(
         parsed = plistlib.loads(plist_path.read_bytes())
         by_label[parsed["Label"]] = parsed
         raw_text = plist_path.read_text(encoding="utf-8")
-        for placeholder in ("__REPO__", "__DATA_DIR__", "__UV__", "__CADDY__", "__ENV_FILE__"):
+        for placeholder in (
+            "__REPO__",
+            "__DATA_DIR__",
+            "__UV__",
+            "__CADDY__",
+            "__LLAMA_SERVER__",
+            "__ENV_FILE__",
+        ):
             assert placeholder not in raw_text, f"{placeholder} survived rendering"
 
-    assert set(by_label) == {"com.pheni.app", "com.pheni.caddy"}
+    assert set(by_label) == {"com.pheni.app", "com.pheni.caddy", "com.pheni.llm"}
     app = by_label["com.pheni.app"]
     assert app["ThrottleInterval"] == 10
     assert app["KeepAlive"] is True and app["RunAtLoad"] is True
@@ -159,6 +170,16 @@ def test_dry_run_renders_valid_plists_without_changing_home(
     assert caddy["StandardErrorPath"].endswith("/logs/caddy.log")
     assert caddy["EnvironmentVariables"]["PHENI_CADDY"]
     assert caddy["EnvironmentVariables"]["PHENI_ENV_FILE"].endswith("pheni.env")
+    # launchd creates the log files itself: owner-only (umask 077 = 63).
+    assert {label: p["Umask"] for label, p in by_label.items()} == dict.fromkeys(by_label, 63)
+    llm = by_label["com.pheni.llm"]
+    assert llm["KeepAlive"] is True and llm["RunAtLoad"] is True
+    assert llm["ThrottleInterval"] == 10
+    assert llm["ProgramArguments"][0].endswith("/deploy/macos/run-llm.sh")
+    assert llm["StandardOutPath"] == "/dev/null"
+    assert llm["StandardErrorPath"].endswith("/logs/llm.log")
+    assert llm["EnvironmentVariables"]["PHENI_LLAMA_SERVER"]
+    assert llm["EnvironmentVariables"]["PHENI_ENV_FILE"].endswith("pheni.env")
 
     # --dry-run must not create anything under $HOME (no launchctl either).
     assert not (home / "Library").exists()
@@ -279,3 +300,220 @@ def test_caddy_wrapper_refuses_group_world_readable_env_file(tmp_path: Path) -> 
     result = _run_wrapper(RUN_CADDY, home, bin_dir)
     assert result.returncode == 1
     assert "chmod 600" in result.stderr
+
+
+# --- com.pheni.llm (llama-server) --------------------------------------------
+
+
+def test_dry_run_bakes_llama_server_path(tmp_path: Path) -> None:
+    """PHENI_LLAMA_SERVER at install time must reach the rendered llm plist."""
+    home = tmp_path / "home"
+    home.mkdir()
+    llama = tmp_path / "opt" / "llama b13171" / "llama-server"
+    result = subprocess.run(  # noqa: S603
+        [str(INSTALL_SH), "--dry-run"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "HOME": str(home), "PHENI_LLAMA_SERVER": str(llama)},
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    # The binary does not exist: install.sh warns instead of failing.
+    assert "llama-server not found" in result.stdout
+    llm = [
+        plistlib.loads(Path(raw).read_bytes())
+        for raw in RENDERED_PLIST.findall(result.stdout)
+        if raw.endswith("com.pheni.llm.plist")
+    ]
+    assert len(llm) == 1
+    assert llm[0]["EnvironmentVariables"]["PHENI_LLAMA_SERVER"] == str(llama)
+
+
+def test_install_and_uninstall_cover_the_llm_job() -> None:
+    install = INSTALL_SH.read_text(encoding="utf-8")
+    uninstall = UNINSTALL_SH.read_text(encoding="utf-8")
+    assert "com.pheni.llm" in install
+    assert "com.pheni.llm" in uninstall
+    # Never sudo, in any of the deploy scripts (comments may mention it).
+    for script in (INSTALL_SH, UNINSTALL_SH, RUN_APP, RUN_CADDY, RUN_LLM):
+        code = [
+            line
+            for line in script.read_text(encoding="utf-8").splitlines()
+            if not line.lstrip().startswith("#")
+        ]
+        assert not any(re.search(r"\bsudo\b", line) for line in code), script.name
+
+
+def _make_fake_llama(tmp_path: Path) -> Path:
+    """A fake llama-server that prints its argv and the PHENI_/LLAMA_ env it got."""
+    fake = tmp_path / "fakellama" / "llama-server"
+    fake.parent.mkdir()
+    fake.write_text(
+        "#!/bin/sh\n"
+        'printf "FAKE-LLAMA"; for a in "$@"; do printf " [%s]" "$a"; done; printf "\\n"\n'
+        "env | grep -E '^(PHENI_|LLAMA_ARG_)' | sed 's/^/ENV /' || true\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    return fake
+
+
+def _run_llm(
+    home: Path, fake: Path, env_body: str, mode: int = 0o600
+) -> subprocess.CompletedProcess[str]:
+    _write_env_file(home, env_body, mode=mode)
+    return subprocess.run(  # noqa: S603
+        [str(RUN_LLM)],
+        capture_output=True,
+        text=True,
+        env={
+            "HOME": str(home),
+            "PATH": os.environ.get("PATH", ""),
+            "PHENI_LLAMA_SERVER": str(fake),
+        },
+        check=False,
+        timeout=60,
+    )
+
+
+def _llm_env(model: Path, extra: str = "") -> str:
+    return (
+        "PHENI_LLM_API_KEY=super-secret-value-12345\n"
+        "PHENI_LLM_BASE_URL=http://127.0.0.1:8090/v1\n"
+        f"PHENI_LLM_MODEL_PATH={model}\n"
+        "LLAMA_ARG_HOST=0.0.0.0\n"
+        "LLAMA_ARG_SLOT_SAVE_PATH=/tmp/slots\n" + extra
+    )
+
+
+@pytest.fixture
+def model_file(tmp_path: Path) -> Path:
+    model = tmp_path / "models" / "model.gguf"
+    model.parent.mkdir()
+    model.write_bytes(b"GGUF")
+    return model
+
+
+def test_llm_wrapper_execs_llama_server_with_eval_flags(tmp_path: Path, model_file: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    fake = _make_fake_llama(tmp_path)
+    # No PHENI_AGE_RECIPIENTS: the model must start without the public key.
+    result = _run_llm(home, fake, _llm_env(model_file))
+    assert result.returncode == 0, result.stderr
+    line = next(x for x in result.stdout.splitlines() if x.startswith("FAKE-LLAMA"))
+    args = re.findall(r"\[([^\]]*)\]", line)
+    pairs = dict(zip(args, args[1:], strict=False))
+    assert pairs["-m"] == str(model_file)
+    assert pairs["-a"] == "gemma-4-26b-a4b-it-qat"
+    assert pairs["--host"] == "127.0.0.1"
+    assert pairs["--port"] == "8090"
+    assert pairs["-c"] == "16384" and pairs["-np"] == "2"
+    assert pairs["-ngl"] == "999" and pairs["-fa"] == "on"
+    assert pairs["-ctk"] == "f16" and pairs["-ctv"] == "f16"
+    assert pairs["--reasoning"] == "off" and pairs["--cache-ram"] == "0"
+    assert pairs["-fit"] == "off"
+    for flag in ("--jinja", "--no-slots", "--no-webui"):
+        assert flag in args
+    for forbidden in ("--slot-save-path", "--api-key", "--api-key-file", "-lv", "--verbose"):
+        assert forbidden not in args
+    assert args.count("--host") == 1
+
+
+def test_llm_wrapper_exports_nothing_from_the_env_file(tmp_path: Path, model_file: Path) -> None:
+    """The env file is sourced, not exported: no app secret and no LLAMA_ARG_*
+    override (e.g. a 0.0.0.0 host) reaches llama-server."""
+    home = tmp_path / "home"
+    home.mkdir()
+    fake = _make_fake_llama(tmp_path)
+    result = _run_llm(home, fake, _llm_env(model_file))
+    assert result.returncode == 0, result.stderr
+    env_lines = [x for x in result.stdout.splitlines() if x.startswith("ENV ")]
+    assert not any("LLAMA_ARG_" in x for x in env_lines)
+    assert not any("PHENI_LLM_API_KEY" in x for x in env_lines)
+    combined = result.stdout + result.stderr
+    assert "super-secret-value-12345" not in combined
+    assert "0.0.0.0" not in combined  # noqa: S104
+
+
+def test_llm_wrapper_custom_port_and_alias(tmp_path: Path, model_file: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    fake = _make_fake_llama(tmp_path)
+    body = (
+        f"PHENI_LLM_MODEL_PATH={model_file}\n"
+        "PHENI_LLM_PORT=8091\nPHENI_LLM_MODEL=other-model\n"
+        "PHENI_LLM_BASE_URL=http://127.0.0.1:8091/v1\n"
+    )
+    result = _run_llm(home, fake, body)
+    assert result.returncode == 0, result.stderr
+    assert "[--port] [8091]" in result.stdout
+    assert "[-a] [other-model]" in result.stdout
+    assert "warning" not in result.stderr
+
+
+def test_llm_wrapper_warns_on_base_url_mismatch(tmp_path: Path, model_file: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    fake = _make_fake_llama(tmp_path)
+    body = f"PHENI_LLM_MODEL_PATH={model_file}\nPHENI_LLM_BASE_URL=http://127.0.0.1:11434/v1\n"
+    result = _run_llm(home, fake, body)
+    assert result.returncode == 0, result.stderr
+    assert "does not point at this server" in result.stderr
+    assert "11434" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ("PHENI_LLM_BASE_URL=http://127.0.0.1:8090/v1\n", "PHENI_LLM_MODEL_PATH is empty"),
+        ("PHENI_LLM_MODEL_PATH=/nonexistent/model.gguf\n", "does not point to a file"),
+        ("PHENI_LLM_MODEL_PATH={model}\nPHENI_LLM_PORT=80a\n", "not a number"),
+        ("PHENI_LLM_MODEL_PATH={model}\nPHENI_LLM_PORT=80\n", "between 1024 and 65535"),
+        ("PHENI_LLM_MODEL_PATH={model}\nPHENI_LLM_MODEL='a b'\n", "may contain only"),
+        ("PHENI_LLM_MODEL_PATH={model}\nPHENI_JUNK=Age-Secret-Key-1qqqq\n", "AGE-SECRET-KEY"),
+    ],
+)
+def test_llm_wrapper_refuses_bad_config(
+    tmp_path: Path, model_file: Path, body: str, message: str
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    fake = _make_fake_llama(tmp_path)
+    result = _run_llm(home, fake, body.format(model=model_file))
+    assert result.returncode == 1
+    assert message in result.stderr
+    assert "FAKE-LLAMA" not in result.stdout
+
+
+def test_llm_wrapper_refuses_group_world_readable_env_file(
+    tmp_path: Path, model_file: Path
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    fake = _make_fake_llama(tmp_path)
+    result = _run_llm(home, fake, _llm_env(model_file), mode=0o640)
+    assert result.returncode == 1
+    assert "chmod 600" in result.stderr
+    assert "FAKE-LLAMA" not in result.stdout
+
+
+def test_llm_wrapper_refuses_missing_env_file(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    fake = _make_fake_llama(tmp_path)
+    result = subprocess.run(  # noqa: S603
+        [str(RUN_LLM)],
+        capture_output=True,
+        text=True,
+        env={
+            "HOME": str(home),
+            "PATH": os.environ.get("PATH", ""),
+            "PHENI_LLAMA_SERVER": str(fake),
+        },
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 1
+    assert "env file not found" in result.stderr

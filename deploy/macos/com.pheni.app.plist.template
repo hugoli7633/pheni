@@ -33,6 +33,10 @@
 	<true/>
 	<key>ThrottleInterval</key>
 	<integer>10</integer>
+	<!-- 077: launchd creates the log files below itself, before the wrapper's
+	     own umask applies; keep them owner-only too. -->
+	<key>Umask</key>
+	<integer>63</integer>
 	<!-- The app logs only event type, duration and error code (privacy
 	     constraint 3), so these files hold no conversation content and no
 	     client IPs. They are still kept under the 0700 data dir and rotated

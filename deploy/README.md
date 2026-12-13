@@ -13,13 +13,14 @@ show it too).
 
 ## macOS (the home Mac mini, PROJECT_SPEC §9)
 
-Start at [macos/README.md](macos/README.md): per-user LaunchAgents for the app
-and Caddy (rendered from `macos/*.plist.template` by `macos/install.sh`, no
+Start at [macos/README.md](macos/README.md): per-user LaunchAgents for the local
+model (llama.cpp `llama-server`, loopback only), the app and Caddy (rendered from `macos/*.plist.template` by `macos/install.sh`, no
 sudo, idempotent, `--dry-run` supported), wrapper scripts that source a 0600
 env file launchd cannot read, [macos/funnel.md](macos/funnel.md) for Tailscale
 Funnel HTTPS exposure of Caddy `:8088`, and the go-live
-[macos/checklist.md](macos/checklist.md). The LLM runtime is not managed here —
-only `PHENI_LLM_BASE_URL` points at it.
+[macos/checklist.md](macos/checklist.md). The app itself only knows
+`PHENI_LLM_BASE_URL`, so the model job can be swapped for any other
+OpenAI-compatible runtime.
 
 ## Maintenance mode (Caddy)
 

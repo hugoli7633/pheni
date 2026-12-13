@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Local model (llama.cpp llama-server) — user LaunchAgent (rendered by
+  install.sh).
+
+  Same pattern as com.pheni.app: launchd cannot source an env file, so this
+  job runs deploy/macos/run-llm.sh, which reads the 0600 env file
+  (PHENI_LLM_MODEL_PATH / PHENI_LLM_MODEL / PHENI_LLM_PORT), checks it, and
+  execs llama-server bound to 127.0.0.1 with the flags from
+  docs/model-eval-2026-12.md section 1. __LLAMA_SERVER__ is passed through
+  EnvironmentVariables. KeepAlive restarts it whenever it exits; while it is
+  down the app falls back to the static form (circuit breaker).
+
+  stdout goes to /dev/null; stderr (load log, request status lines from
+  127.0.0.1, errors) goes to the log file. At the default verbosity
+  llama-server logs no prompt or completion text (checked in the eval
+  report), and run-llm.sh never raises it.
+
+  Placeholders rendered by install.sh: __REPO__, __DATA_DIR__,
+  __LLAMA_SERVER__, __ENV_FILE__.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.pheni.llm</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__REPO__/deploy/macos/run-llm.sh</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>__REPO__</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PHENI_LLAMA_SERVER</key>
+		<string>__LLAMA_SERVER__</string>
+		<key>PHENI_ENV_FILE</key>
+		<string>__ENV_FILE__</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<!-- 077: launchd creates the log files below itself, before the wrapper's
+	     own umask applies; keep them owner-only too. -->
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>StandardOutPath</key>
+	<string>/dev/null</string>
+	<key>StandardErrorPath</key>
+	<string>__DATA_DIR__/logs/llm.log</string>
+</dict>
+</plist>
