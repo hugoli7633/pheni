@@ -85,7 +85,7 @@ def test_limits_file_matches_spec_defaults():
     limits = load_limits(DEFAULT_LIMITS_PATH, env={})
     assert limits.rate.per_session_seconds_between_messages == 3
     assert limits.input.max_message_chars == 800
-    assert limits.session_budget == BudgetLimits(max_turns=20, max_tokens=24000, max_minutes=30)
+    assert limits.session_budget == BudgetLimits(max_turns=20, max_tokens=56000, max_minutes=30)
     assert limits.concurrency.llm_parallel == 2 and limits.concurrency.queue_size == 10
     assert limits.circuit_breaker.p95_latency_seconds == 30
     assert limits.circuit_breaker.consecutive_failures == 3

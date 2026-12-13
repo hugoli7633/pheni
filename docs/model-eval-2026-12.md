@@ -665,3 +665,34 @@ Gemma 4 26B, port 8093, 3 repeats, 47 ANONYMIZE cases. "Before" is main 7afe3f7'
   - 两周 (two weeks) varies between runs.
 - In one zh maternity case the model's variant said 「怀孕五个月」 (fifth month of pregnancy), and the gate rejected it, so that member sees the generalised summary only.
 - **Token budget:** the worst-case ja flow (300-character turns, 3 revisions) is now 23,927 of the 24,000 estimated tokens (`tests/unit/test_guard_budget_fit.py`). The next prompt addition needs either a cut elsewhere or a higher `session_budget.max_tokens`.
+
+## Addendum: session token budget (24k → 56k) and anonymize prompt trim
+
+**Where the tokens go.** The numbers are the guard's own estimate (`app/guard/budget.py`), counted over the maximal opinion flow: 3 clarify calls, categorize, anonymize and 3 revisions. Every call resends its system prompt and the member's whole description so far.
+
+| ja flow | system prompts | member text | context (questions, previous summary, notes) | envelope | output | total |
+|---|---|---|---|---|---|---|
+| ~300-character turns (the old test case) | 13,350 (57%) | 7,538 (32%) | 1,066 | 468 | 1,185 | 23,607 |
+| 800-character turns and notes, with a maternity variant | 13,350 (33%) | 20,850 (52%) | 3,370 | 468 | 2,157 | **40,195** |
+| every schema maximum (1,200-character summary + variant, 300-character questions) | 13,350 | 20,850 | 7,033 | 468 | 10,605 | 52,306 |
+
+- **Sizing:** `session_budget.max_tokens` is now 56,000. The 800-character flow uses 72% of it (zh: 37,720, 67%). Even the all-maxima flow fits. `tests/unit/test_guard_budget_fit.py` requires the 800-character flow to stay under 75% of the budget.
+- **Real tokens:** Gemma 4's real token count is about 63% of the estimate. The largest single call, at schema maxima, is about 4.8k tokens in and 1.6k out, so it fits one 8k slot of `deploy/macos/run-llm.sh`.
+- **Prompt trim:** I removed duplicated wording from the ja and zh anonymize prompts:
+  - injury part and type are merged with body part;
+  - one of the two treatment examples that mapped to 「治療を受けている」 is dropped;
+  - the cross-reference in the 「ただし」 clause is shortened;
+  - a repeated sentence about who chooses is removed.
+
+  This saves 320 estimated tokens per ja session and 244 per zh session. Eval on Gemma 4 26B, 3 repeats (before = main 324caeb, which was identical across two runs):
+
+| metric | before | after |
+|---|---|---|
+| identity leaks | 0/291 | 0/291 |
+| detail leaks | 9/189 | 6/189 (住院 gone) |
+| zero-leak summaries | 132/141 | 135/141 |
+| substance kept | 234/237 | 234/237 |
+| maternity generalised / offered | 24/24, 21/24 | 24/24, 21/24 |
+| category strict / clarify correct / dialogs finished | 114, 126, 9 | 114, 126, 9 |
+
+- **Trims I reverted:** clarify, categorize, and a merged output-format line in anonymize. With those, categorize lost 6 strict matches, clarify over-asked on one more case, and one zh maternity summary kept 怀孕, so they were reverted.
