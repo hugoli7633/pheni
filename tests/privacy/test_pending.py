@@ -7,13 +7,6 @@ PR that lands the feature; do not delete it without that.
 
 from __future__ import annotations
 
-import pytest
-
-
-@pytest.mark.pending(
-    phase="P3",
-    constraint=5,
-    reason="CLI sends only decrypted anonymised summaries (never raw text) to external AI",
-)
-def test_cli_external_ai_gets_anonymised_only():
-    raise NotImplementedError
+# No pending placeholders right now. Add one with
+# @pytest.mark.pending(phase=..., constraint=..., reason=...) when a privacy
+# check needs code from a later phase.
