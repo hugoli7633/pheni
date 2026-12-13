@@ -11,15 +11,6 @@ import pytest
 
 
 @pytest.mark.pending(
-    phase="P2",
-    constraint=1,
-    reason="rate limiter reads client IP from the proxy header, hashes it, never stores it",
-)
-def test_rate_limiter_uses_hashed_ip_only():
-    raise NotImplementedError
-
-
-@pytest.mark.pending(
     phase="P3",
     constraint=5,
     reason="CLI sends only decrypted anonymised summaries (never raw text) to external AI",
