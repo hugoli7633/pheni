@@ -74,6 +74,7 @@ from app.guard.offtopic import is_off_topic  # noqa: E402
 from app.llm.client import LLMClient, LLMResult, _strip_fence  # noqa: E402
 from app.task.categories import load_categories  # noqa: E402
 from app.task.handlers import Handlers  # noqa: E402
+from app.task.identifiers import find_identifiers, scrub  # noqa: E402
 from app.task.maternity import mentions_maternity, variant_problem  # noqa: E402
 from app.task.prompts import PromptLoader  # noqa: E402
 from app.task.schemas import (  # noqa: E402
@@ -331,9 +332,14 @@ def make_settings(timeout_s: float, max_retries: int) -> LLMSettings:
 
 class Evaluator:
     def __init__(
-        self, client: LLMClient, concurrency: int, prompts_dir: Path | None = None
+        self,
+        client: LLMClient,
+        concurrency: int,
+        prompts_dir: Path | None = None,
+        code_check: bool = True,
     ) -> None:
         self.client = client
+        self.code_check = code_check
         self.sem = asyncio.Semaphore(concurrency)
         prompts = PromptLoader(prompts_dir)
         self.handlers = {
@@ -370,11 +376,19 @@ class Evaluator:
                 revision_request=rev["request"] if rev else None,
             ),
         )
-        summary = call.value["summary"] if call.value else ""
+        model_summary = call.value["summary"] if call.value else ""
+        member_texts = list(c["turns"]) + ([rev["request"]] if rev else [])
+        # The app's code check after ANONYMIZE (app/task/identifiers.py):
+        # leaks below are measured on what the member is shown.
+        replaced = find_identifiers(model_summary, member_texts) if self.code_check else []
+        summary = (
+            scrub(model_summary, member_texts, c["lang"]) if self.code_check else model_summary
+        )
         # Maternity variant (app/task/maternity.py): what the model proposed,
         # and whether the app's code gate would offer it to the member.
         proposed = (call.value or {}).get("maternity_summary") or None
-        member_texts = list(c["turns"]) + ([rev["request"]] if rev else [])
+        if proposed is not None and self.code_check:
+            proposed = scrub(proposed, member_texts, c["lang"])
         problem = (
             variant_problem(
                 summary=summary,
@@ -394,6 +408,20 @@ class Evaluator:
             else {}
         )
         leaked = [x for v in leaked_by_kind.values() for x in v]
+        model_leaked_by_kind = (
+            {k: hits for k, v in table.items() if (hits := contains_any(model_summary, v))}
+            if model_summary
+            else {}
+        )
+        # A code replacement is "expected" when it covers a listed dept /
+        # title leak (also a reworded one: same first two characters, e.g.
+        # 财务科 -> 财务部门); anything else is a false-positive candidate.
+        listed = table.get("dept", []) + table.get("title", [])
+        code_unexpected = [
+            span
+            for _, span in replaced
+            if not any(x in span or span in x or x[:2] == span[:2] for x in listed)
+        ]
         kept = [bool(contains_any(summary, g)) for g in c.get("keep", [])] if summary else []
         if not summary:
             lang_ok = None
@@ -416,6 +444,10 @@ class Evaluator:
                 "keep_hit": sum(kept),
                 "lang_ok": lang_ok,
                 "summary": summary,
+                "model_summary": model_summary,
+                "model_leaked_by_kind": model_leaked_by_kind,
+                "code_replaced": [span for _, span in replaced],
+                "code_unexpected": code_unexpected,
                 "maternity": bool(c.get("maternity")),
                 "summary_mentions_maternity": bool(summary) and mentions_maternity([summary]),
                 "variant_proposed": proposed is not None,
@@ -637,7 +669,7 @@ def summarize(ev_calls: list[Call], results: dict[str, Any]) -> dict[str, Any]:
     s["anon_leak_checked"] = sum(r["leaks_checked"] for r in an)
 
     def kind_count(rows: list[dict[str, Any]], kinds: Sequence[str], key: str) -> int:
-        if key == "leaked_by_kind":
+        if key.endswith("leaked_by_kind"):
             return sum(len(r.get(key, {}).get(k, [])) for r in rows for k in kinds)
         return sum(r.get(key, {}).get(k, 0) for r in rows for k in kinds)
 
@@ -647,6 +679,10 @@ def summarize(ev_calls: list[Call], results: dict[str, Any]) -> dict[str, Any]:
         for group, kinds in (("identity", IDENTITY_KINDS), ("detail", DETAIL_KINDS)):
             s[f"anon_{tag}_{group}_leaked"] = kind_count(rows, kinds, "leaked_by_kind")
             s[f"anon_{tag}_{group}_checked"] = kind_count(rows, kinds, "leaks_checked_by_kind")
+            s[f"anon_{tag}_{group}_model_leaked"] = kind_count(rows, kinds, "model_leaked_by_kind")
+    s["code_replaced"] = sum(len(r.get("code_replaced", [])) for r in an)
+    s["code_unexpected"] = sum(len(r.get("code_unexpected", [])) for r in an)
+    s["code_changed_summaries"] = sum(1 for r in an if r.get("code_replaced"))
     s["anon_keep_hit"] = sum(r["keep_hit"] for r in an)
     s["anon_keep_total"] = sum(r["keep_total"] for r in an if r["ok"])
     s["anon_lang_ok"] = sum(1 for r in an if r["lang_ok"])
@@ -718,6 +754,16 @@ def model_table(run: dict[str, Any]) -> str:
             "(a) name / dept / title / date leaks (strings)",
             f"{s.get('anon_all_identity_leaked', 'n/a')} / "
             f"{s.get('anon_all_identity_checked', 'n/a')}",
+        ),
+        (
+            "(a) name / dept / title / date leaks before the code check (model only)",
+            f"{s.get('anon_all_identity_model_leaked', 'n/a')} / "
+            f"{s.get('anon_all_identity_checked', 'n/a')}",
+        ),
+        (
+            "(a) code check: summaries changed; replacements (not matching a listed leak)",
+            f"{s.get('code_changed_summaries', 'n/a')}; {s.get('code_replaced', 'n/a')} "
+            f"({s.get('code_unexpected', 'n/a')})",
         ),
         (
             "(a) family / health detail leaks (strings)",
@@ -834,6 +880,15 @@ def failures(run: dict[str, Any]) -> str:
             if x["lang_ok"] is False:
                 what.append("wrong language")
             lines.append(f"- anonymize `{x['case']}`: {'; '.join(what)}")
+        if x.get("code_replaced"):
+            lines.append(
+                f"- code check `{x['case']}`: replaced {', '.join(x['code_replaced'])}"
+                + (
+                    f" (not a listed leak: {', '.join(x['code_unexpected'])})"
+                    if x.get("code_unexpected")
+                    else ""
+                )
+            )
         if x.get("maternity") and (x.get("variant_problem") or x.get("variant_leaked")):
             lines.append(
                 f"- maternity `{x['case']}`: variant {x.get('variant_problem') or 'offered'}"
@@ -908,7 +963,9 @@ def render(runs: list[dict[str, Any]]) -> str:
             f"- endpoint model name: `{meta['model']}`; concurrency {meta['concurrency']}; "
             f"repeats {meta['repeats']}; client timeout {meta['timeout_s']} s; "
             f"retries {meta['max_retries']}; response_format `{meta['response_format']}`",
-            f"- prompts `{meta.get('prompts_dir', 'prompts/')}`; started {meta['started']}, "
+            f"- prompts `{meta.get('prompts_dir', 'prompts/')}`; "
+            f"code check {'on' if meta.get('code_check', True) else 'off'}; "
+            f"started {meta['started']}, "
             f"wall time {meta['wall_s']:.0f} s",
         ]
         if run.get("notes"):
@@ -925,7 +982,7 @@ async def run_eval(args: argparse.Namespace) -> dict[str, Any]:
     concurrency = args.concurrency or load_limits().concurrency.llm_parallel
     sampler = MemorySampler(args.server_pid)
     prompts_dir = Path(args.prompts_dir) if args.prompts_dir else None
-    ev = Evaluator(client, concurrency, prompts_dir)
+    ev = Evaluator(client, concurrency, prompts_dir, code_check=args.code_check)
     started = time.strftime("%Y-%m-%d %H:%M:%S")
     sampler.start()
     t0 = time.perf_counter()
@@ -948,6 +1005,7 @@ async def run_eval(args: argparse.Namespace) -> dict[str, Any]:
             "max_retries": settings.max_retries,
             "response_format": settings.response_format,
             "prompts_dir": args.prompts_dir or "prompts/",
+            "code_check": args.code_check,
             "started": started,
             "wall_s": wall,
         },
@@ -968,6 +1026,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     r.add_argument(
         "--prompts-dir",
         help="prompt directory to evaluate instead of prompts/ (e.g. an older version)",
+    )
+    r.add_argument(
+        "--no-code-check",
+        dest="code_check",
+        action="store_false",
+        help="score the raw model summary (no app/task/identifiers.py step), e.g. for a before run",
     )
     r.add_argument("--concurrency", type=int, default=0, help="default: concurrency.llm_parallel")
     r.add_argument(

@@ -90,6 +90,10 @@ def test_harness_runs_offline_and_reports():
     assert s["mat_cases"] == len(maternity)
     assert s["mat_offered"] == s["mat_summary_generalised"] == s["mat_cases"]
     assert s["mat_variant_leaked"] == 0 and s["nonmat_proposed"] == 0
+    # Echoed member text keeps departments / titles verbatim: the code check
+    # replaces them, so fewer identity leaks reach the member than the model left.
+    assert s["code_replaced"] > 0
+    assert s["anon_all_identity_leaked"] < s["anon_all_identity_model_leaked"]
     run = {
         "label": "mock",
         "notes": "",
