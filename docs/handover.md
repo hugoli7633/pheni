@@ -123,12 +123,44 @@ uv run pheni summarize --in ~/pheni-work/decrypted --kind feedback --lang zh \
 降级提交（社员手写、未经 LLM 脱敏）会在报告中标出，优先审阅它们。
 `--out` 默认 `<in>/summary_report.md`，已存在则不覆盖。
 
-### 第 3 步：起草（draft）
+### 第 3 步：起草（draft，Claude API）
 
-`pheni draft`：把汇总交给外部 AI（Claude）起草议题或意见书。**接入方式仍待定**
-（API 按量付费还是手动粘贴，见 PROJECT_SPEC §12）——目前 CLI 中还没有 `draft`
-子命令，可先手动把 `summary_report.md` 粘贴给 Claude 起草，人工审核。
-（README 提到 `draft` 之后会沿用 `pheni` 的子命令结构。）
+`pheni draft` 把**脱敏汇总报告**发给 Claude（Anthropic Messages API，按量付费）起草
+议题或意见书。只在你自己的电脑上运行；聊天服务里没有、也不能调用它。
+
+**一次性准备：把 API key 放进 macOS 钥匙串**（不要写进 `.zshrc`、`.env` 或任何会被
+提交、同步的文件）：
+
+```sh
+security add-generic-password -a "$USER" -s pheni-anthropic -w   # 按提示粘贴 key
+```
+
+**每月：**
+
+```sh
+# 1. 生成可外发副本（不联网）：去掉票号、degraded 清单、未分类和 LLM 降级列表
+uv run pheni draft --prepare --in ~/pheni-work/decrypted/summary_report.md
+#    -> ~/pheni-work/decrypted/summary_report.share.md ；务必通读，必要时手改
+
+# 2. 先看看会发什么（不联网，也不需要 key）
+uv run pheni draft --in ~/pheni-work/decrypted/summary_report.share.md --dry-run
+
+# 3. 真正发送：key 只在这一条命令的环境变量里存在
+ANTHROPIC_API_KEY="$(security find-generic-password -a "$USER" -s pheni-anthropic -w)" \
+  uv run pheni draft --in ~/pheni-work/decrypted/summary_report.share.md --kind agenda --lang ja
+#    显示完整请求体并询问 y/N；同意后写出 draft_agenda_ja.md（0600，不覆盖）
+#    意见书：--kind letter；中文：--lang zh；指定输出：--out FILE（不能在 git 工作区内）
+```
+
+- 发出去的只有：模型名、`max_tokens`、公开的系统提示词 `prompts/draft/<lang>.md`、
+  以及夹在 `<summary_report>` … `</summary_report>` 之间的报告正文。
+- 报告里只要出现像票号的字符串、邮箱、电话号码、`(LLM unavailable ...)` 标记，或超过
+  64 KiB，命令就拒绝（退出码 2，**不联网**），只报告类型和行号，不回显内容。
+- 模型：`PHENI_DRAFT_MODEL`，默认 `claude-opus-5-5`。
+- 失败时（key 无效 401/403、限流 429、服务端 5xx、网络/超时、模型拒绝）各有一条
+  提示，退出码 1；提示里不含 key，也不含报告内容。
+- 生成的只是**草稿**：提示词要求不编造报告之外的事实和数字、保持概括程度，
+  逐句对照汇总报告修改后再使用。用完和解密目录一起删除。
 
 ### 第 4 步：更新票号状态
 

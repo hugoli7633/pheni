@@ -133,7 +133,7 @@ key; it refuses to start without a valid `PHENI_AGE_RECIPIENTS`.
 ## Representative CLI
 
 The representative's offline tools (PROJECT_SPEC §7) install as `pheni`.
-Today it has the `decrypt`, `summarize`, `ticket`, `publish` and `feedback` commands.
+Today it has the `decrypt`, `summarize`, `draft`, `ticket`, `publish` and `feedback` commands.
 
 ### `pheni decrypt` — the only place the private key lives
 
@@ -192,6 +192,54 @@ pheni summarize --in ~/pheni-work/decrypted --kind feedback --lang zh --out ~/ph
 output path and totals — never summary text. Exit codes: 0 ok (including the
 LLM-unavailable fallback), 2 usage/data error (missing input, `--out`
 exists, no valid submissions).
+
+### `pheni draft` — draft agenda items / an opinion letter with Claude
+
+The **only** place the project calls a hosted AI (PROJECT_SPEC §1.5, §7):
+it runs on the representative's own computer and sends the anonymised summary
+report to the Anthropic Messages API (pay as you go) with plain `httpx`. No AI
+SDK is installed, and nothing in `app/` imports it, so the chat service still
+cannot reach a hosted AI (`tests/unit/test_cli_draft.py`,
+`tests/privacy/test_c5_no_external_ai.py`).
+
+A raw `summary_report.md` always lists ticket ids, so make a share copy
+first, read it, then draft from that copy:
+
+```sh
+pheni draft --prepare --in ~/pheni-work/decrypted/summary_report.md
+#   -> summary_report.share.md (no network): ticket ids, the degraded list,
+#      unassigned and LLM-fallback listings removed. Read it and edit by hand.
+pheni draft --in ~/pheni-work/decrypted/summary_report.share.md --dry-run   # print the request body, send nothing
+pheni draft --in ~/pheni-work/decrypted/summary_report.share.md --kind letter --lang zh
+#   shows the exact request body, asks y/N (skip with --yes), writes draft_letter_zh.md
+```
+
+- **What is sent:** the model id, `max_tokens`, the public system prompt
+  `prompts/draft/<lang>.md`, and one user message holding the report between
+  `<summary_report>` … `</summary_report>` as data. Nothing else.
+- **Refused before any network call (exit 2):** anything that normalises to a
+  ticket id, an e-mail address, a phone number, the summarize fallback marker,
+  the `<summary_report>` delimiters, or a report over 64 KiB. The error lists
+  kinds and line numbers only, never the matched text.
+- **Key:** only from the `ANTHROPIC_API_KEY` environment variable (there is no
+  flag for it). It is never printed, logged or written; error messages carry
+  neither the key nor the request body. Keep it in the macOS keychain and
+  pass it to one command at a time:
+  ```sh
+  security add-generic-password -a "$USER" -s pheni-anthropic -w   # prompts for the key once
+  ANTHROPIC_API_KEY="$(security find-generic-password -a "$USER" -s pheni-anthropic -w)" \
+    pheni draft --in ~/pheni-work/decrypted/summary_report.share.md
+  ```
+- **Model:** `PHENI_DRAFT_MODEL`, default `claude-opus-5-5`.
+- **Output:** `--out`, default `draft_<kind>_<lang>.md` next to `--in`, mode
+  0600, `O_EXCL` (never overwritten), refused inside a git working tree. It is
+  a draft for the representative to edit; the prompt forbids facts or numbers
+  that are not in the report.
+
+`--kind agenda` (default) drafts agenda items for labour-management talks;
+`--kind letter` drafts an opinion letter to the company. Exit codes: 0 ok
+(also `--dry-run` and answering N), 1 API failure (one message each for
+401/403, 429, 5xx, timeout / network, refusal), 2 usage or data error.
 
 ### `pheni feedback` — member feedback → local agent brief
 
