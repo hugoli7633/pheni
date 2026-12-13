@@ -14,14 +14,19 @@ input:
   max_message_lines: 60
 session_budget:
   max_turns: 20
-  # Spec initial value was 8k; raised to 24k. The budget is compute
-  # protection for a local model, and system prompts are counted: over a
-  # maximal flow (3 clarify turns, categorize, anonymize, 3 revisions) they
-  # alone are about 11k estimated tokens. A full flow with ~300-character
-  # member turns must fit (tests/unit/test_guard_budget_fit.py). The count
-  # uses the server-reported usage when the LLM returns it, else a
-  # conservative character-based estimate.
-  max_tokens: 24000
+  # Spec initial value was 8k; raised to 24k, then to 56k. The budget is
+  # compute protection for a local model. Every call resends the system
+  # prompt and the member's whole description so far, so the cost grows
+  # with the member's text: over a maximal flow (3 clarify turns,
+  # categorize, anonymize, 3 revisions) system prompts are about 13.4k
+  # estimated tokens (ja), and a member who writes input.max_message_chars
+  # (800) at every turn and revision note adds about 21k of their own text
+  # plus about 3.4k of previous summaries and notes. That flow is ~40.2k
+  # (ja) and must stay under 75% of this value
+  # (tests/unit/test_guard_budget_fit.py). Raise this together with
+  # input.max_message_chars. The count uses the server-reported usage when
+  # the LLM returns it, else a conservative character-based estimate.
+  max_tokens: 56000
   max_minutes: 30
 concurrency:
   llm_parallel: 2

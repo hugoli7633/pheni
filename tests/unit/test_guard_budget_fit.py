@@ -4,7 +4,11 @@ Runs the real task engine with the real prompt files (ja and zh) through
 :class:`GuardedLLM`, counting every call with the guard's own estimate
 (system prompt included): 3 clarify turns, categorize, anonymize and 3
 revisions, at typical (~150 characters) and long (~300 characters)
-member turns.
+member turns, and at the maximum: every member turn and revision note
+``input.max_message_chars`` long, with a maternity variant in every
+anonymize answer. The maximum must leave at least 25% of the budget
+unused: the estimate is approximate and a real member may write more
+than the summary sizes assumed here.
 """
 
 from __future__ import annotations
@@ -56,11 +60,19 @@ SUMMARY = {
 }
 
 
+MAX_HEADROOM = 0.25
+
+
+def fill(text: str, n: int) -> str:
+    return (text * (n // len(text) + 1))[:n]
+
+
 class CountingLLM:
     """Answers each schema plausibly; records what it was sent."""
 
-    def __init__(self, lang: str) -> None:
+    def __init__(self, lang: str, maternity: bool = False) -> None:
         self.lang = lang
+        self.maternity = maternity
         self.calls: list[str] = []
         self.clarify_left = 3
 
@@ -75,15 +87,21 @@ class CountingLLM:
             data = {"category": "hours"}
         else:
             data = {"summary": SUMMARY[self.lang]}
+            if self.maternity:
+                data["maternity_summary"] = SUMMARY[self.lang]
         return LLMResult(schema.model_validate(data), None, 1, 1.0)
 
 
-@pytest.mark.parametrize("repeats", [4, 8], ids=["typical_150", "long_300"])
+@pytest.mark.parametrize("repeats", [4, 8, None], ids=["typical_150", "long_300", "max_chars"])
 @pytest.mark.parametrize("lang", ["ja", "zh"])
 def test_full_opinion_flow_fits_default_token_budget(lang, repeats):
-    turn = SENTENCE[lang] * repeats
     limits = load_limits(DEFAULT_LIMITS_PATH, env={})
-    inner = CountingLLM(lang)
+    if repeats is None:
+        n = limits.input.max_message_chars
+        turn, note = fill(SENTENCE[lang], n), fill(NOTE[lang], n)
+    else:
+        turn, note = SENTENCE[lang] * repeats, NOTE[lang]
+    inner = CountingLLM(lang, maternity=repeats is None)
     llm = GuardedLLM(inner, CircuitBreaker(BreakerLimits()))
     engine = build_engine(
         Settings(lang=lang),
@@ -104,7 +122,7 @@ def test_full_opinion_flow_fits_default_token_budget(lang, repeats):
                 reply = await engine.handle(sid, MemberMessage(turn))
             assert reply.state == State.CONFIRM
             for _ in range(3):
-                reply = await engine.handle(sid, ConfirmDecision("revise", NOTE[lang]))
+                reply = await engine.handle(sid, ConfirmDecision("revise", note))
                 assert reply.state == State.CONFIRM and not reply.degraded
             reply = await engine.handle(sid, ConfirmDecision("confirm"))
             assert reply.ended
@@ -124,7 +142,8 @@ def test_full_opinion_flow_fits_default_token_budget(lang, repeats):
     ]
     # No usage reported: every call was charged with the char-based
     # estimate of its full messages (system prompt included) and output.
-    assert budget.tokens < limits.session_budget.max_tokens, (
-        f"{lang}: full flow used {budget.tokens} estimated tokens"
-    )
-    assert limits.session_budget.max_tokens == 24000
+    limit = limits.session_budget.max_tokens
+    if repeats is None:
+        limit = int(limit * (1 - MAX_HEADROOM))
+    assert budget.tokens < limit, f"{lang}: full flow used {budget.tokens} estimated tokens"
+    assert limits.session_budget.max_tokens == 56000
