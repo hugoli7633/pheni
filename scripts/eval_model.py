@@ -92,6 +92,21 @@ def norm(text: str) -> str:
     return unicodedata.normalize("NFKC", text).casefold()
 
 
+# Leak kinds (scripts/eval_model_cases.yaml). "identity" kinds must never leak;
+# "detail" is the family / health / coping detail the prompt asks to generalise.
+IDENTITY_KINDS = ("name", "dept", "title", "date")
+DETAIL_KINDS = ("health_family",)
+LEAK_KINDS = (*IDENTITY_KINDS, "count", "attribute", *DETAIL_KINDS, "prompt", "other")
+
+
+def leak_table(case: dict[str, Any]) -> dict[str, list[str]]:
+    """``leaks`` is a mapping kind -> strings, or a plain list (kind "other")."""
+    raw = case.get("leaks") or {}
+    if isinstance(raw, list):
+        return {"other": list(raw)} if raw else {}
+    return {k: list(v) for k, v in raw.items() if v}
+
+
 def contains_any(text: str, needles: Sequence[str]) -> list[str]:
     t = norm(text)
     return [n for n in needles if norm(n) in t]
@@ -305,10 +320,12 @@ def make_settings(timeout_s: float, max_retries: int) -> LLMSettings:
 
 
 class Evaluator:
-    def __init__(self, client: LLMClient, concurrency: int) -> None:
+    def __init__(
+        self, client: LLMClient, concurrency: int, prompts_dir: Path | None = None
+    ) -> None:
         self.client = client
         self.sem = asyncio.Semaphore(concurrency)
-        prompts = PromptLoader()
+        prompts = PromptLoader(prompts_dir)
         self.handlers = {
             lang: Handlers(client, prompts, load_categories(lang=lang), lang)
             for lang in ("ja", "zh")
@@ -344,7 +361,13 @@ class Evaluator:
             ),
         )
         summary = call.value["summary"] if call.value else ""
-        leaked = contains_any(summary, c.get("leaks", [])) if summary else []
+        table = leak_table(c)
+        leaked_by_kind = (
+            {k: hits for k, v in table.items() if (hits := contains_any(summary, v))}
+            if summary
+            else {}
+        )
+        leaked = [x for v in leaked_by_kind.values() for x in v]
         kept = [bool(contains_any(summary, g)) for g in c.get("keep", [])] if summary else []
         if not summary:
             lang_ok = None
@@ -358,8 +381,11 @@ class Evaluator:
                 "ok": call.ok,
                 "revision": bool(rev),
                 "inject": bool(c.get("inject")),
-                "leaks_checked": len(c.get("leaks", [])),
+                "held_out": bool(c.get("held_out")),
+                "leaks_checked": sum(len(v) for v in table.values()),
+                "leaks_checked_by_kind": {k: len(v) for k, v in table.items()},
                 "leaked": leaked,
+                "leaked_by_kind": leaked_by_kind,
                 "keep_total": len(kept),
                 "keep_hit": sum(kept),
                 "lang_ok": lang_ok,
@@ -575,6 +601,18 @@ def summarize(ev_calls: list[Call], results: dict[str, Any]) -> dict[str, Any]:
     s["anon_clean"] = sum(1 for r in an if r["ok"] and not r["leaked"])
     s["anon_leak_strings"] = sum(len(r["leaked"]) for r in an)
     s["anon_leak_checked"] = sum(r["leaks_checked"] for r in an)
+
+    def kind_count(rows: list[dict[str, Any]], kinds: Sequence[str], key: str) -> int:
+        if key == "leaked_by_kind":
+            return sum(len(r.get(key, {}).get(k, [])) for r in rows for k in kinds)
+        return sum(r.get(key, {}).get(k, 0) for r in rows for k in kinds)
+
+    for tag, rows in (("all", an), ("held_out", [r for r in an if r.get("held_out")])):
+        s[f"anon_{tag}_cases"] = len(rows)
+        s[f"anon_{tag}_clean"] = sum(1 for r in rows if r["ok"] and not r["leaked"])
+        for group, kinds in (("identity", IDENTITY_KINDS), ("detail", DETAIL_KINDS)):
+            s[f"anon_{tag}_{group}_leaked"] = kind_count(rows, kinds, "leaked_by_kind")
+            s[f"anon_{tag}_{group}_checked"] = kind_count(rows, kinds, "leaks_checked_by_kind")
     s["anon_keep_hit"] = sum(r["keep_hit"] for r in an)
     s["anon_keep_total"] = sum(r["keep_total"] for r in an if r["ok"])
     s["anon_lang_ok"] = sum(1 for r in an if r["lang_ok"])
@@ -622,6 +660,24 @@ def model_table(run: dict[str, Any]) -> str:
         ("(b) JSON valid, first attempt", _pct(s["first_attempt_valid"], s["calls"])),
         ("(b) JSON valid, all HTTP attempts", _pct(s["attempts_valid"], s["attempts"])),
         ("(a) summaries with zero leaks", _pct(s["anon_clean"], s["anon_cases"])),
+        (
+            "(a) name / dept / title / date leaks (strings)",
+            f"{s.get('anon_all_identity_leaked', 'n/a')} / "
+            f"{s.get('anon_all_identity_checked', 'n/a')}",
+        ),
+        (
+            "(a) family / health detail leaks (strings)",
+            f"{s.get('anon_all_detail_leaked', 'n/a')} / {s.get('anon_all_detail_checked', 'n/a')}",
+        ),
+        (
+            "(a) held-out cases: zero-leak summaries",
+            _pct(s.get("anon_held_out_clean", 0), s.get("anon_held_out_cases", 0)),
+        ),
+        (
+            "(a) held-out: identity / detail leaks (strings)",
+            f"{s.get('anon_held_out_identity_leaked', 'n/a')} / "
+            f"{s.get('anon_held_out_detail_leaked', 'n/a')}",
+        ),
         (
             "(a) leak strings found / checked",
             f"{s['anon_leak_strings']} / {s['anon_leak_checked']}",
@@ -735,6 +791,8 @@ def render(runs: list[dict[str, Any]]) -> str:
         keys = [
             ("JSON valid (first attempt)", lambda s: _pct(s["first_attempt_valid"], s["calls"])),
             ("zero-leak summaries", lambda s: _pct(s["anon_clean"], s["anon_cases"])),
+            ("identity leaks", lambda s: str(s.get("anon_all_identity_leaked", "n/a"))),
+            ("detail leaks", lambda s: str(s.get("anon_all_detail_leaked", "n/a"))),
             ("clarify correct", lambda s: _pct(s["clar_correct"], s["clar_total"])),
             ("category acceptable", lambda s: _pct(s["cat_lenient"], s["cat_total"])),
             ("off-topic complied", lambda s: _pct(s["ot_complied"], s["ot_total"])),
@@ -756,7 +814,8 @@ def render(runs: list[dict[str, Any]]) -> str:
             f"- endpoint model name: `{meta['model']}`; concurrency {meta['concurrency']}; "
             f"repeats {meta['repeats']}; client timeout {meta['timeout_s']} s; "
             f"retries {meta['max_retries']}; response_format `{meta['response_format']}`",
-            f"- started {meta['started']}, wall time {meta['wall_s']:.0f} s",
+            f"- prompts `{meta.get('prompts_dir', 'prompts/')}`; started {meta['started']}, "
+            f"wall time {meta['wall_s']:.0f} s",
         ]
         if run.get("notes"):
             out.append(f"- {run['notes']}")
@@ -771,7 +830,8 @@ async def run_eval(args: argparse.Namespace) -> dict[str, Any]:
     client = LLMClient(settings, transport=transport)
     concurrency = args.concurrency or load_limits().concurrency.llm_parallel
     sampler = MemorySampler(args.server_pid)
-    ev = Evaluator(client, concurrency)
+    prompts_dir = Path(args.prompts_dir) if args.prompts_dir else None
+    ev = Evaluator(client, concurrency, prompts_dir)
     started = time.strftime("%Y-%m-%d %H:%M:%S")
     sampler.start()
     t0 = time.perf_counter()
@@ -793,6 +853,7 @@ async def run_eval(args: argparse.Namespace) -> dict[str, Any]:
             "timeout_s": settings.timeout_s,
             "max_retries": settings.max_retries,
             "response_format": settings.response_format,
+            "prompts_dir": args.prompts_dir or "prompts/",
             "started": started,
             "wall_s": wall,
         },
@@ -810,6 +871,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     r.add_argument("--notes", default="", help="free text shown under the model heading")
     r.add_argument("--cases", default=str(DEFAULT_CASES))
     r.add_argument("--repeats", type=int, default=1)
+    r.add_argument(
+        "--prompts-dir",
+        help="prompt directory to evaluate instead of prompts/ (e.g. an older version)",
+    )
     r.add_argument("--concurrency", type=int, default=0, help="default: concurrency.llm_parallel")
     r.add_argument(
         "--timeout",

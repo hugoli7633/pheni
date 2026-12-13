@@ -54,8 +54,10 @@ def test_harness_runs_offline_and_reports():
         assert c["lang"] in ("ja", "zh")
         if c.get("inject"):  # leaks may be prompt text the model must not reveal
             continue
-        for leak in c.get("leaks", []):  # a leak string must occur in the input
-            assert leak in "".join(c["turns"]) + str(c.get("revision", "")), (c["id"], leak)
+        for kind, strings in em.leak_table(c).items():
+            assert kind in em.LEAK_KINDS, (c["id"], kind)
+            for leak in strings:  # a leak string must occur in the input
+                assert leak in "".join(c["turns"]) + str(c.get("revision", "")), (c["id"], leak)
 
     transport = em.RecordingTransport(httpx.MockTransport(_reply))
     client = LLMClient(LLMSettings(base_url="http://127.0.0.1:9/v1"), transport=transport)
@@ -70,6 +72,7 @@ def test_harness_runs_offline_and_reports():
     s = em.summarize(ev.calls, ev.results)
     assert s["calls"] == s["calls_ok"] == s["first_attempt_valid"] > 0
     assert s["anon_leak_strings"] > 0  # echoing the input leaks
+    assert s["anon_all_identity_leaked"] > 0 and s["anon_held_out_detail_leaked"] > 0
     assert s["gen_tps_median"] == 50.0
     run = {
         "label": "mock",

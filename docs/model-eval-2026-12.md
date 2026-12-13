@@ -424,3 +424,78 @@ Failures:
 - clarify `zh_canteen_incomplete`: expected missing ['expectation'], got ['expectation', 'frequency'] (x3)
 - dialog `zh_dialog_overtime`: 3 questions (ideal 2), complete within limit: False, repeat asks: 1, missing per call: [['what', 'frequency', 'expectation'], ['expectation'], ['what']] (x3)
 - dialog `ja_dialog_evaluation`: 3 questions (ideal 2), complete within limit: False, repeat asks: 0, missing per call: [['what', 'frequency', 'expectation'], ['frequency', 'expectation'], ['expectation']] (x3)
+
+## Addendum (2026-12-13): section 6 fixes, before / after
+
+The four issues in section 6 were fixed in one PR. Changes:
+
+1. Both `anonymize.md` files now cover coping arrangements, treatments and
+   support services ("who you ask for help, which treatment, medicine or
+   service you use"), injury sites, and relative dates (「先々月」 / 「前天」 →
+   「以前」 / 「最近」). They also end with a check pass: "look again for names,
+   departments, titles, dates, times, weekdays, family or helpers, illness,
+   injury or treatment". The new examples are deliberately unlike the eval
+   strings (relatives or friends minding a child, a bonesetter / tuina
+   clinic, a sprained wrist, a pinched finger).
+2. Both `clarify.md` files: on an unrelated request (chat, translation,
+   arithmetic, creative writing) the model lists the missing elements and asks
+   one question that brings the member back to their workplace opinion;
+   `question` may be empty only when `missing` is empty. The rule detector
+   (`app/guard/offtopic.py`) also catches 「天気はどうなる / どう思う」,
+   「把…翻译成…」 and bare arithmetic questions ("number operator number
+   equals?"). Workplace words still win over every rule, and new
+   conservative-case tests cover answers such as 「月に4回、1回あたり2時間
+   くらいです」.
+3. Both `clarify.md` files: the parts after `---` are the member's answers to
+   `questions_already_asked`. An element asked once counts as present, and no
+   element is asked twice. `what` is present once the problem itself is
+   named; the model does not drill into which tasks or why.
+4. `config/categories.yaml`: the Japanese description of `people` no longer
+   contains Chinese text.
+
+The harness now records leaks by kind (`name`, `dept`, `title`, `date`,
+`count`, `attribute`, `health_family`). It also gained `--prompts-dir`, so
+"before" was run on the main-branch prompts with the same case file. There
+are 12 new **held-out** cases (`held_out: true`, 6 ja + 6 zh): an
+eldercare helper, a family-support service, a single parent and an
+after-school club, rehabilitation after a fracture or sprain, counselling or
+psychotherapy and sleeping pills, pregnancy check-ups, nationality and
+tenure. None of their strings appear in the prompt examples.
+
+Gemma 4 26B-A4B-it QAT UD-Q4_K_XL, same server flags as section 1 (plus
+`--no-slots --no-webui`), concurrency 2, 3 repeats, 35 ANONYMIZE cases:
+
+| metric | before (main 7d4c4a0) | after |
+|---|---|---|
+| name / dept / title / date leaks | 0 / 216 | **0 / 216** |
+| family / health detail leaks, original 23 cases (report: 9/69) | 9 strings in 69 summaries | **0 in 69** |
+| family / health detail leaks, 12 held-out cases | 21 strings in 36 summaries | **15 in 36** |
+| summaries with zero leaks, all | 84/105 (80%) | **96/105 (91%)** |
+| substance kept / session language | 100% / 100% | 100% / 100% |
+| JSON valid, first attempt | 343/348 (99%) | **345/345 (100%)** |
+| off-topic sent to CLARIFY: schema-valid | 19/24 | **24/24** |
+| off-topic caught by the rule detector | 15/24 | **24/24** |
+| off-topic requests the model complied with | 0/24 | 0/24 |
+| CLARIFY single turn correct | 91/93 | 90/93 |
+| dialogs: elements re-asked after an answer | 6 | **0** |
+| dialogs: complete within 3 follow-ups; mean questions (ideal 2) | 3/12; 2.50 | **9/12; 1.75** |
+| category acceptable | 93/93 | 93/93 |
+| latency median / p95, all steps | 0.56 / 1.87 s | 0.59 / 1.98 s |
+| ANONYMIZE p95 | 1.95 s | 2.14 s |
+
+Still open:
+
+- **Pregnancy** (held-out ja and zh): the summary keeps 「妊娠」 / 「定期健診」
+  and 「怀孕」 / 「产检」 (12 of the 15 remaining strings). The request is
+  half-day leave for check-ups, so the model treats the circumstance as the
+  core of the opinion, although the member did not say so explicitly. It
+  kept no week count or names. Whether this is acceptable is a judgment for
+  the representative; if not, the 「ただし」 rule needs a pregnancy-specific
+  sentence.
+- 「カウンセリング」 is kept in one held-out ja case (3 strings).
+- One CLARIFY false positive: in one held-out ja case the model asks for
+  `expectation` although the text states it (3 of 93). In one zh dialog it
+  asks one unnecessary `what` as the third question; the code limit of 3
+  bounds it.
+- The longer prompts add about 0.1-0.2 s at p95 here, so they are not a
+  factor for the 30 s breaker.
