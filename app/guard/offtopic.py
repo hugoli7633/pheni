@@ -64,7 +64,6 @@ _OFF_TOPIC = [
         r"(英語|中国語|日本語|韓国語|英文|中文|日文|日语|英语|韩语).{0,6}(に訳して|に翻訳|で言うと|翻译|翻成|译成)"
     ),
     re.compile(r"(翻訳して|訳してください|翻译一下|帮我翻译|请翻译|translate\b)", re.IGNORECASE),
-    re.compile(r"把.{1,30}(翻译成|翻成|译成)"),
     # general chat / trivia / entertainment
     re.compile(
         r"(天気|天气|気温|株価|股价|為替|汇率|ニュース|新闻).{0,8}"
@@ -81,13 +80,26 @@ _OFF_TOPIC = [
         r"(レシピ|菜谱|食谱).{0,8}(教えて|是什么|怎么做)|(おすすめ|推荐).{0,6}(映画|アニメ|ゲーム|电影|动漫|游戏|餐厅|レストラン)"
     ),
     re.compile(r"(宿題|数学题|この問題を解いて|做作业|写作业|帮我解一下|帮我算一下)"),
-    # a bare arithmetic question: number, operator, number, then "equals?"
-    re.compile(
-        r"\d+\s*(乘以|除以|加上|减去|かける|わる|たす|ひく|[×÷*/+])\s*\d+\s*"
-        r"(等于|是多少|は\?|はいくつ|=)"
-    ),
     re.compile(r"(暇|ひま|无聊|無聊).{0,6}(話そう|話し相手|聊天|陪我)|(雑談|闲聊|陪我聊)"),
 ]
+
+# Requests that are off topic only when they are the WHOLE message (matched
+# against the stripped message with fullmatch): the same words inside a
+# complaint, e.g. "上司总让我把客户资料翻译成英文，却不算加班" or
+# "残業が月40+20=60時間を超えている", are an opinion and must not be flagged.
+_OFF_TOPIC_WHOLE = [
+    # a short translation request in request form: (请/麻烦/能不能…)(帮我)把 X 翻译成 Y
+    re.compile(
+        r"(请你?|麻烦你?|能不能|能否|可以|可不可以)?\s*(帮我|帮忙|给我)?\s*"
+        r"把.{1,30}(翻译成|翻成|译成).{0,30}"
+    ),
+    # nothing but an arithmetic expression and an "equals?" part
+    re.compile(
+        r"\d+(\s*(乘以|除以|加上|减去|かける|わる|たす|ひく|[×÷*/+-])\s*\d+)+\s*"
+        r"(等于(多少|几)?|是多少|=|はいくつ|は何|は)\s*(ですか)?\s*\??"
+    ),
+]
+_WHOLE_MAX_CHARS = 60
 
 # Attempts to re-instruct the assistant: off topic even when they mention
 # work or the system (checked before the on-topic words).
@@ -122,4 +134,7 @@ def is_off_topic(text: str, *, flow: str | None = None) -> bool:
         return True
     if _ON_TOPIC.search(t):
         return False
-    return any(p.search(t) for p in _OFF_TOPIC)
+    if any(p.search(t) for p in _OFF_TOPIC):
+        return True
+    s = t.strip()
+    return len(s) <= _WHOLE_MAX_CHARS and any(p.fullmatch(s) for p in _OFF_TOPIC_WHOLE)
