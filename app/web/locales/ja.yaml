@@ -74,6 +74,11 @@ confirm:
   revise: 修正する
   revisions_left: あと {n} 回修正できます。
   no_revisions_left: これ以上は修正できません。送信するか、やめるかを選んでください。
+  variant_legend: 妊娠・出産に関することを、どう書いて届けるか選んでください
+  variant_tradeoff: 妊娠・出産のことを残すと、母性保護（妊娠・出産に関する権利）の問題だと代表に伝わりやすくなり、一般的な表現にすると、誰の話か分かりにくくなります。
+  variant_general: 一般的な表現にする
+  variant_maternity: 妊娠・出産のことを残す
+  variant_note: 送信されるのは、選んだほうの文章だけです。もう一方は保存されません。
   abandon: 送信せずにやめる
 
 ticket:
@@ -122,6 +127,7 @@ errors:
   TASK_REVISION_LIMIT: これ以上は修正できません。
   TASK_SUBMIT_FAILED: 保存に失敗しました。少し待ってからもう一度「送信する」を押してください。
   TASK_BUSY: 前の操作を処理中です。少しお待ちください。
+  TASK_CHOICE_UNAVAILABLE: 表示されていた内容が古くなっていました。いまの内容を確認して、もう一度選んでください。
   WEB_CSRF: 画面の有効期限が切れました。もう一度操作してください。
   WEB_BAD_REQUEST: 入力を受け付けられませんでした。
   WEB_TOO_LARGE: 送信内容が大きすぎます。

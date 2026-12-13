@@ -13,6 +13,7 @@ import httpx
 
 from app.config import LLMSettings
 from app.llm.client import LLMClient
+from app.task.maternity import mentions_maternity
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "eval_model.py"
 
@@ -34,6 +35,11 @@ def _reply(request: httpx.Request) -> httpx.Response:
         out = {"missing": [], "question": ""}
     elif name == "categorize":
         out = {"category": "hours"}
+    elif mentions_maternity([member]):  # a clean generalised summary + variant
+        out = {
+            "summary": "健康上の事情で困っている。",
+            "maternity_summary": "妊娠中の事情で困っている。",
+        }
     else:  # anonymize: echo the member text, so leaks are detected
         out = {"summary": member}
     return httpx.Response(
@@ -58,6 +64,13 @@ def test_harness_runs_offline_and_reports():
             assert kind in em.LEAK_KINDS, (c["id"], kind)
             for leak in strings:  # a leak string must occur in the input
                 assert leak in "".join(c["turns"]) + str(c.get("revision", "")), (c["id"], leak)
+        for leak in c.get("variant_leaks", []):
+            assert c.get("maternity"), c["id"]
+            assert leak in "".join(c["turns"]), (c["id"], leak)
+        # The maternity flag agrees with the app's own word list.
+        assert bool(c.get("maternity")) == mentions_maternity(c["turns"]), c["id"]
+    maternity = [c for c in cases["anonymize_cases"] if c.get("maternity")]
+    assert {c["lang"] for c in maternity} == {"ja", "zh"} and len(maternity) >= 6
 
     transport = em.RecordingTransport(httpx.MockTransport(_reply))
     client = LLMClient(LLMSettings(base_url="http://127.0.0.1:9/v1"), transport=transport)
@@ -74,6 +87,9 @@ def test_harness_runs_offline_and_reports():
     assert s["anon_leak_strings"] > 0  # echoing the input leaks
     assert s["anon_all_identity_leaked"] > 0 and s["anon_held_out_detail_leaked"] > 0
     assert s["gen_tps_median"] == 50.0
+    assert s["mat_cases"] == len(maternity)
+    assert s["mat_offered"] == s["mat_summary_generalised"] == s["mat_cases"]
+    assert s["mat_variant_leaked"] == 0 and s["nonmat_proposed"] == 0
     run = {
         "label": "mock",
         "notes": "",
@@ -93,3 +109,4 @@ def test_harness_runs_offline_and_reports():
     }
     text = em.render([run, run])
     assert "## mock" in text and "zero-leak summaries" in text
+    assert "maternity variant offered" in text and "(m) maternity cases" in text

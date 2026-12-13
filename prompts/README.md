@@ -14,6 +14,11 @@ The representative's CLI has its own prompts, also public: `summarize.md`
 the Anthropic API from the representative's computer only, never from the chat
 service; `{{kind}}` is filled by code with the agenda / letter label).
 
+`anonymize.md` may also return `maternity_summary` (pregnancy / maternity
+context kept in generic words) next to the generalised `summary`. Code
+(`app/task/maternity.py`) decides whether the member is offered that choice
+on the confirm screen; only the chosen text is saved.
+
 INTAKE, CONFIRM, SUBMIT, STATUS and FEEDBACK entry do not call the LLM.
 The LLM fills only the schema and never chooses the next state.
 

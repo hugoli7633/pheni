@@ -11,7 +11,8 @@ Routes (no conversation text ever goes into a URL, a cookie or a log):
     POST /start     pick 意見 / 進捗 / フィードバック; creates the session + cookie
     POST /message   INTAKE / CLARIFY / FEEDBACK free text
     POST /form      degraded static form (member-written summary + category)
-    POST /confirm   confirm / revise (with note) / abandon
+    POST /confirm   confirm (with variant=general|maternity when offered) /
+                    revise (with note) / abandon
     POST /ticket    ticket status lookup (no LLM)
     POST /abandon   end the session now and wipe it
     GET  /status    ok / busy / degraded / maintenance + commit hash (no counts)
@@ -92,6 +93,9 @@ WEB_DIR = Path(__file__).resolve().parent
 MAX_FORM_BYTES = 32 * 1024
 _ENTRIES = ("opinion", "status", "feedback")
 _CONFIRM_ACTIONS = ("confirm", "revise", "abandon")
+VARIANT_GENERAL = "general"
+VARIANT_MATERNITY = "maternity"
+_VARIANTS = (VARIANT_GENERAL, VARIANT_MATERNITY)
 ACCESS_VIEW = "access_code"
 _START_VIEWS = frozenset({View.CHOOSE_ENTRY.value, ACCESS_VIEW})
 
@@ -688,7 +692,19 @@ def create_app(
         if action not in _CONFIRM_ACTIONS:
             return None
         note = field_str(form, "note").strip() if action == "revise" else ""
-        return ConfirmDecision(action=action, note=note)  # type: ignore[arg-type]
+        keep_maternity = False
+        if action == "confirm":
+            # Radio on the confirm form when a maternity variant is offered;
+            # absent (no choice shown, or an old page) means generalised.
+            variant = field_str(form, "variant") or VARIANT_GENERAL
+            if variant not in _VARIANTS:
+                return None
+            keep_maternity = variant == VARIANT_MATERNITY
+        return ConfirmDecision(
+            action=action,  # type: ignore[arg-type]
+            note=note,
+            keep_maternity=keep_maternity,
+        )
 
     @app.post("/confirm")
     async def confirm(request: Request) -> Response:

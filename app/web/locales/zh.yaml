@@ -72,6 +72,11 @@ confirm:
   revise: 修改
   revisions_left: 还可以修改 {n} 次。
   no_revisions_left: 已不能再修改。请选择提交或放弃。
+  variant_legend: 请选择怀孕、生育相关的内容要怎样写
+  variant_tradeoff: 保留怀孕、生育的内容，代表更容易看出这是母性保护（孕产期权益）的问题；改成一般说法，则更难认出是谁。
+  variant_general: 改成一般说法
+  variant_maternity: 保留怀孕、生育的内容
+  variant_note: 只会提交你选中的那一份，另一份不会保存。
   abandon: 不提交，直接放弃
 
 ticket:
@@ -120,6 +125,7 @@ errors:
   TASK_REVISION_LIMIT: 已不能再修改。
   TASK_SUBMIT_FAILED: 保存失败。请稍等片刻，再按一次「提交」。
   TASK_BUSY: 正在处理上一个操作，请稍候。
+  TASK_CHOICE_UNAVAILABLE: 页面上的内容已经过时。请确认现在的内容后重新选择。
   WEB_CSRF: 页面已过期，请重新操作。
   WEB_BAD_REQUEST: 无法受理你的输入。
   WEB_TOO_LARGE: 提交的内容太大了。

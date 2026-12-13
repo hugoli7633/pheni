@@ -17,6 +17,15 @@ LLM, the session is marked ``degraded`` and parks in ANONYMIZE with a static
 form: the member writes the summary (and picks a category) themselves; the
 rest of the flow (CONFIRM, SUBMIT, END) is unchanged. It never raises.
 
+Maternity choice (:mod:`app.task.maternity`): when the member's opinion
+involves pregnancy or prenatal / postnatal care, ANONYMIZE may also propose a
+variant that keeps that context in generic words. Code decides whether it is
+offered; CONFIRM then shows both texts with the generalised one selected, and
+``ConfirmDecision.keep_maternity`` picks the one that is submitted. Both texts
+and the choice live only in :class:`TaskState` (session memory); the
+:class:`Submission` carries exactly one summary, and every revision recomputes
+both and resets the choice to the default. Nothing about the choice is logged.
+
 Language: each session has its own conversation language (``TaskState.lang``,
 "ja" or "zh"), picked by the member before the session starts. It selects the
 prompts (and so the language of the anonymised summary) and category labels,
@@ -41,6 +50,7 @@ from app.llm.client import LLMResult
 from app.logs import log_event
 from app.task.categories import Categories
 from app.task.handlers import Handlers, JsonLLM
+from app.task.maternity import accept_variant
 from app.task.prompts import PromptLoader
 from app.task.schemas import MAX_SUMMARY_CHARS
 from app.task.session_store import InMemorySessionStore, SessionNotFound
@@ -95,6 +105,9 @@ class ErrorCode(StrEnum):
     REVISION_LIMIT = "TASK_REVISION_LIMIT"
     SUBMIT_FAILED = "TASK_SUBMIT_FAILED"
     BUSY = "TASK_BUSY"  # another event for this session is still being processed
+    # keep_maternity asked for, but the page on screen is stale: the current
+    # summary has no maternity variant. Nothing is submitted.
+    CHOICE_UNAVAILABLE = "TASK_CHOICE_UNAVAILABLE"
 
 
 @dataclass(frozen=True)
@@ -122,6 +135,9 @@ class MemberMessage:
 class ConfirmDecision:
     action: Literal["confirm", "revise", "abandon"]
     note: str = field(default="", repr=False)  # what to change (revise only)
+    # confirm only: submit the maternity variant instead of the generalised
+    # summary (default: generalised).
+    keep_maternity: bool = False
 
 
 @dataclass(frozen=True)
@@ -154,6 +170,10 @@ class Reply:
     lang: str = "ja"  # conversation language of the session
     question: str | None = field(default=None, repr=False)
     summary: str | None = field(default=None, repr=False)
+    # CONFIRM only: the maternity variant on offer (None: no choice to show),
+    # and which of the two is selected.
+    maternity_summary: str | None = field(default=None, repr=False)
+    keep_maternity: bool = False
     category: str | None = None
     ticket_id: str | None = field(default=None, repr=False)
     ticket_status: str | None = None
@@ -175,7 +195,9 @@ class TaskState:
     revision_count: int = 0
     question: str | None = None
     category: str | None = None
-    summary: str | None = None
+    summary: str | None = None  # the generalised summary
+    maternity_summary: str | None = None  # accepted maternity variant, or None
+    keep_maternity: bool = False  # the member's choice; default generalised
     degraded: bool = False
     degrade_code: str | None = None
     busy: bool = False
@@ -185,6 +207,8 @@ class TaskState:
         self.question = None
         self.category = None
         self.summary = None
+        self.maternity_summary = None
+        self.keep_maternity = False
         self.state = State.END
         self.wiped = True
 
@@ -321,6 +345,8 @@ class TaskEngine:
             "lang": st.lang,
             "question": st.question if st.state == State.CLARIFY else None,
             "summary": st.summary if st.state in (State.CONFIRM, State.ANONYMIZE) else None,
+            "maternity_summary": st.maternity_summary if st.state == State.CONFIRM else None,
+            "keep_maternity": st.keep_maternity and st.state == State.CONFIRM,
             "category": st.category,
             "degraded": st.degraded,
             "revisions_left": (
@@ -349,6 +375,14 @@ class TaskEngine:
     def _member_turns(self, sid: str) -> list[str]:
         return [m.text for m in self._store.messages(sid) if m.role == ROLE_MEMBER]
 
+    def _description_texts(self, sid: str) -> list[str]:
+        """What the member wrote about the issue: turns and revision notes."""
+        return [m.text for m in self._store.messages(sid) if m.role in (ROLE_MEMBER, ROLE_REVISION)]
+
+    def _clear_variant(self, st: TaskState) -> None:
+        st.maternity_summary = None
+        st.keep_maternity = False
+
     def _questions(self, sid: str) -> list[str]:
         return [m.text for m in self._store.messages(sid) if m.role == ROLE_ASSISTANT]
 
@@ -361,6 +395,7 @@ class TaskEngine:
         st.degraded = True
         st.degrade_code = code or "LLM_UNAVAILABLE"
         st.question = None
+        self._clear_variant(st)
         log_event(logger, "task.degraded", error_code=st.degrade_code)
         self._move(st, State.ANONYMIZE)
         return self._reply(st)
@@ -475,6 +510,14 @@ class TaskEngine:
         if anon is None:
             return self._degrade(st, code)
         st.summary = anon.summary
+        self._clear_variant(st)  # recomputed on every (re)anonymisation
+        if st.flow == Flow.OPINION:
+            st.maternity_summary = accept_variant(
+                summary=anon.summary,
+                variant=anon.maternity_summary,
+                member_texts=self._description_texts(sid),
+                max_chars=self.limits.max_summary_chars,
+            )
         self._move(st, State.CONFIRM)
         return self._reply(st)
 
@@ -487,6 +530,7 @@ class TaskEngine:
                 return self._reply(st, error=ErrorCode.INVALID_CATEGORY)
             st.category = event.category
         st.summary = event.summary.strip()
+        self._clear_variant(st)  # the member wrote it: nothing to choose
         self._move(st, State.CONFIRM)
         return self._reply(st)
 
@@ -509,6 +553,9 @@ class TaskEngine:
                 self._store.append(sid, ROLE_REVISION, note)
             return await self._anonymize(sid, st, revision_request=note or "")
         if event.action == "confirm":
+            if event.keep_maternity and st.maternity_summary is None:
+                return self._reply(st, error=ErrorCode.CHOICE_UNAVAILABLE)
+            st.keep_maternity = event.keep_maternity
             return await self._submit(sid, st)
         return self._reply(st, error=ErrorCode.INVALID_EVENT)
 
@@ -516,9 +563,11 @@ class TaskEngine:
         if st.summary is None or st.flow not in (Flow.OPINION, Flow.FEEDBACK):
             return self._reply(st, error=ErrorCode.INVALID_EVENT)
         self._move(st, State.SUBMIT)
+        # Exactly one text leaves the session: the one the member chose.
+        chosen = st.maternity_summary if st.keep_maternity and st.maternity_summary else st.summary
         submission = Submission(
             kind=SubmissionKind(st.flow.value),
-            summary=st.summary,
+            summary=chosen,
             category=st.category if st.flow == Flow.OPINION else None,
             degraded=st.degraded,
             lang=st.lang,
