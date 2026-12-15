@@ -48,6 +48,16 @@ def test_listen_port_is_env_configurable() -> None:
     assert ":8080 {" not in text
 
 
+def test_bind_is_env_configurable_and_loopback_by_default() -> None:
+    # Loopback only by default: on the Mac mini Tailscale Funnel is the only
+    # inbound door and the LAN must not reach the app over plain HTTP
+    # (deploy/macos/run-caddy.sh sets PHENI_HTTP_BIND=127.0.0.1 explicitly).
+    # A deploy reachable from other hosts (e.g. Caddy in a container on
+    # Linux) sets the variable itself; see the deploy/README.md table.
+    text = CADDYFILE.read_text(encoding="utf-8")
+    assert re.search(r"bind \{\$PHENI_HTTP_BIND:127\.0\.0\.1\}", text)
+
+
 def test_maintenance_flag_path_is_env_configurable() -> None:
     text = CADDYFILE.read_text(encoding="utf-8")
     assert "{$PHENI_DATA_DIR" in text
@@ -280,6 +290,11 @@ def test_forwarded_for_live(tmp_path: Path) -> None:
         "PHENI_CADDY_ROOT": str(CADDY_DIR),
         "PHENI_APP_UPSTREAM": f"127.0.0.1:{upstream.server_address[1]}",
         "PHENI_HTTP_PORT": str(caddy_port),
+        # All interfaces (IPv4+IPv6), exactly what omitting `bind` does, so
+        # the non-loopback peer check below still applies. The Caddyfile's
+        # own default is loopback-only (PHENI_HTTP_BIND=127.0.0.1), covered
+        # by test_bind_loopback_only_live.
+        "PHENI_HTTP_BIND": ":",
     }
     proc = subprocess.Popen(  # noqa: S603
         [caddy, "run", "--config", str(CADDYFILE), "--adapter", "caddyfile"],
@@ -312,6 +327,82 @@ def test_forwarded_for_live(tmp_path: Path) -> None:
         if lan is not None:
             get(lan, "203.0.113.9")
             assert seen[-1] == lan, "an untrusted peer's header must be replaced"
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        upstream.shutdown()
+
+
+@pytest.mark.skipif(
+    shutil.which("caddy") is None,
+    reason="caddy binary not on PATH; see deploy/README.md for the validate command",
+)
+def test_bind_loopback_only_live(tmp_path: Path) -> None:
+    """PHENI_HTTP_BIND=127.0.0.1 -> Caddy listens on loopback only.
+
+    This is what the macOS deploy runs: the LAN must not be able to reach
+    the app over plain HTTP (deploy/macos/checklist.md verifies it on the
+    mini with `lsof -nP -iTCP:8088 -sTCP:LISTEN`). `bind 127.0.0.1` does
+    NOT cover ::1 either (verified against caddy v2.11.9), so both
+    non-loopback probes below must fail to connect.
+    """
+    caddy = shutil.which("caddy")
+    assert caddy is not None
+
+    class Upstream(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        caddy_port = probe.getsockname()[1]
+
+    env = {
+        **os.environ,
+        "PHENI_DATA_DIR": str(tmp_path),
+        "PHENI_CADDY_ROOT": str(CADDY_DIR),
+        "PHENI_APP_UPSTREAM": f"127.0.0.1:{upstream.server_address[1]}",
+        "PHENI_HTTP_PORT": str(caddy_port),
+        "PHENI_HTTP_BIND": "127.0.0.1",
+    }
+    proc = subprocess.Popen(  # noqa: S603
+        [caddy, "run", "--config", str(CADDYFILE), "--adapter", "caddyfile"],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    def reachable(host: str) -> bool:
+        req = urllib.request.Request(f"http://{host}:{caddy_port}/")  # noqa: S310
+        try:
+            with urllib.request.urlopen(req, timeout=2) as resp:  # noqa: S310
+                return resp.status == 200
+        except OSError:
+            return False
+
+    try:
+        deadline = time.monotonic() + 20
+        while not reachable("127.0.0.1"):
+            if time.monotonic() > deadline:
+                pytest.fail("caddy did not come up in time")
+            time.sleep(0.3)
+        assert reachable("127.0.0.1")
+        assert not reachable("[::1]"), "bind 127.0.0.1 must not cover ::1"
+        lan = _non_loopback_address()
+        if lan is not None:
+            assert not reachable(lan), "Caddy must not listen on the LAN address"
     finally:
         proc.terminate()
         try:

@@ -16,6 +16,16 @@
 # Port via env so it never clashes with other local services (e.g. the local
 # LLM proxy on 8080); default 8088.
 :{$PHENI_HTTP_PORT:8088} {
+	# Listen address: loopback only by default, so nobody on the LAN can reach
+	# the app over plain HTTP and Tailscale Funnel stays the only inbound door
+	# (deploy/macos/funnel.md). The macOS deploy sets PHENI_HTTP_BIND=127.0.0.1
+	# explicitly (deploy/macos/run-caddy.sh); a deploy that must be reachable
+	# from other hosts (e.g. Caddy in a container on Linux) sets
+	# PHENI_HTTP_BIND=0.0.0.0, or ":" for exactly what omitting `bind` would
+	# do (all interfaces, IPv4+IPv6). Verified against caddy v2.11.9:
+	# `bind 127.0.0.1` does NOT also cover ::1.
+	bind {$PHENI_HTTP_BIND:127.0.0.1}
+
 	# Compress text responses; the maintenance page benefits too.
 	encode gzip
 
@@ -58,7 +68,9 @@
 		# Our peer for Funnel traffic is tailscaled on loopback, which sets
 		# X-Forwarded-For to the public client IP (dropping whatever the
 		# client sent). Trusting loopback makes Caddy append to that header
-		# instead of replacing it with 127.0.0.1. Any other peer (e.g. a
+		# instead of replacing it with 127.0.0.1. With the loopback-only
+		# `bind` above, tailscaled is the only peer that can reach this site
+		# at all; if PHENI_HTTP_BIND is ever widened, any other peer (e.g. a
 		# tailnet device talking to :8088 directly) is untrusted: Caddy then
 		# replaces the header with that peer's address. Nothing is logged.
 		trusted_proxies 127.0.0.1/32 ::1/128
