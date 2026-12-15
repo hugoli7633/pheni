@@ -1,0 +1,18 @@
+{# "How it works / how your data is handled" (choose_entry, show_guide).
+   A server-rendered <dialog open>: readable and closable without JavaScript
+   (the close button is a plain link to / that renders the entry choice without
+   it). app.js upgrades it to a modal (focus inside, Esc closes) and closes
+   it in place. Keep it consistent with docs/for-members.md. #}
+<dialog open class="guide-dialog" id="guide" aria-labelledby="guide-h" data-guide>
+  <h2 id="guide-h" tabindex="-1" autofocus data-autofocus>{{ t.guide.heading }}</h2>
+  <h3>{{ t.guide.usage_heading }}</h3>
+  <ul>
+  {% for p in t.guide.usage %}<li>{{ p }}</li>{% endfor %}
+  </ul>
+  <h3>{{ t.guide.data_heading }}</h3>
+  <ul>
+  {% for p in t.guide.data %}<li>{{ p }}</li>{% endfor %}
+  </ul>
+  {% if source_url %}<p class="hint">{{ t.guide.more }} <a href="{{ source_url }}/blob/main/docs/for-members.md" rel="noopener noreferrer">{{ t.guide.more_link }}</a></p>{% endif %}
+  <p class="guide-close"><a href="/" class="button primary" data-guide-close>{{ t.guide.close }}</a></p>
+</dialog>

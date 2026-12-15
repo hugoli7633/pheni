@@ -1,3 +1,4 @@
+{% if show_guide %}{% include "_guide.html" %}{% endif %}
 <form class="lang-switch" method="post" action="/lang" aria-labelledby="lang-switch-label">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
   <span id="lang-switch-label" class="lang-switch-label">{{ t.lang_switch.label }}</span>
@@ -18,9 +19,4 @@
   <button type="submit" name="entry" value="feedback" class="choice" aria-describedby="hint-feedback">{{ t.start.feedback }}</button>
   <p id="hint-feedback" class="hint">{{ t.start.feedback_hint }}</p>
 </form>
-<section class="privacy" aria-labelledby="privacy-h">
-  <h2 id="privacy-h">{{ t.privacy.heading }}</h2>
-  <ul>
-  {% for p in t.privacy.points %}<li>{{ p }}</li>{% endfor %}
-  </ul>
-</section>
+<p class="guide-link"><a href="/?guide=1">{{ t.guide.link }}</a></p>

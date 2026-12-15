@@ -73,7 +73,7 @@ from app.task import (
 )
 from app.task.machine import ROLE_ASSISTANT, ROLE_MEMBER
 from app.task.session_store import InMemorySessionStore
-from app.version import resolve_commit_hash, short
+from app.version import UNKNOWN, resolve_commit_hash, short
 from app.web import announcements
 from app.web.guard_hook import Action, AllowAll, Guard, GuardDecision, GuardHarness
 from app.web.i18n import load_locale, negotiate_lang
@@ -109,11 +109,22 @@ CSP = (
 _FROM_SETTINGS: Any = object()
 
 
+def _public_source(source_url: str | None) -> str | None:
+    """The public repository URL, only when it is a plain https URL."""
+    if source_url and source_url.startswith("https://") and '"' not in source_url:
+        return source_url.rstrip("/")
+    return None
+
+
 def _commit_html(commit: str, source_url: str | None) -> str:
     label = f"<code>{html.escape(short(commit))}</code>"
-    if source_url and source_url.startswith("https://") and commit != "unknown":
-        href = html.escape(f"{source_url.rstrip('/')}/commit/{commit}", quote=True)
-        return f'<a href="{href}" title="{html.escape(commit)}">{label}</a>'
+    source = _public_source(source_url)
+    # resolve_commit_hash() only lets a hex sha through, else "unknown".
+    if source and commit != UNKNOWN:
+        href = html.escape(f"{source}/commit/{commit}", quote=True)
+        return (
+            f'<a href="{href}" rel="noopener noreferrer" title="{html.escape(commit)}">{label}</a>'
+        )
     return label
 
 
@@ -175,6 +186,7 @@ def create_app(
     announcements.register(templates.env)
     common: dict[str, Any] = {
         "commit_html": Markup(_commit_html(commit, settings.source_url)),  # noqa: S704 - escaped above
+        "source_url": _public_source(settings.source_url),
         "dev_banner": storage.dev_fake,
         "limits": engine.limits,
         "lang_choices": lang_choices,
@@ -310,6 +322,7 @@ def create_app(
         cookie: Callable[[Response], None] | None = None,
         draft: str | None = None,
         service_status: str | None = None,
+        show_guide: bool = False,
     ) -> Response:
         transcript: list[tuple[str, str]] = []
         if sid is not None and reply is not None and reply.state == State.CLARIFY:
@@ -334,6 +347,9 @@ def create_app(
             # Text the member typed, given back after a guard rejection.
             "draft": draft,
             "service_status": service_status,
+            # "How it works / your data" dialog over the entry choice: once
+            # right after the access code, or when the member asks (?guide=1).
+            "show_guide": show_guide and view == View.CHOOSE_ENTRY.value,
             "all_t": [locales[x] for x in languages],
             "csrf_field": CSRF_FIELD,
             # The start page (also with an admitted session behind it) posts
@@ -358,6 +374,7 @@ def create_app(
         error: str | None = None,
         status: int = 200,
         clear_cookie: bool = False,
+        show_guide: bool = False,
     ) -> Response:
         clear = clear_cookie and request.cookies.get(SESSION_COOKIE) is not None
         return render(
@@ -368,9 +385,12 @@ def create_app(
             error=error,
             status=status,
             cookie=(lambda r: clear_session_cookie(r, secure=secure)) if clear else None,
+            show_guide=show_guide,
         )
 
-    def render_reply(request: Request, sid: str, reply: Reply) -> Response:
+    def render_reply(
+        request: Request, sid: str, reply: Reply, *, show_guide: bool = False
+    ) -> Response:
         view = reply.view.value
         # Reloaded while another request of this session is mid-LLM-call.
         if reply.state in (State.CATEGORIZE, State.SUBMIT) or (
@@ -381,7 +401,14 @@ def create_app(
         if reply.state == State.START:
             # Admitted, entry not chosen yet: the page follows the language
             # switch; /start gives the session the language shown.
-            return render(request, view, lang=request_lang(request), sid=sid, reply=reply)
+            return render(
+                request,
+                view,
+                lang=request_lang(request),
+                sid=sid,
+                reply=reply,
+                show_guide=show_guide,
+            )
         if reply.ended:
             return render(
                 request,
@@ -579,17 +606,20 @@ def create_app(
         release(decision)
         if not decision.allowed:
             return guard_rejected(request, decision, FormData())
+        # The "how it works / your data" link on the entry choice. A fixed
+        # flag, never member text; any other value is ignored.
+        show_guide = request.query_params.get("guide") == "1"
         sid = request.cookies.get(SESSION_COOKIE)
         if not sid:
             notice = None
             if decision.notice_code:
                 notice = errors(request_lang(request)).get(decision.notice_code)
-            return render_start(request, notice=notice)
+            return render_start(request, notice=notice, show_guide=show_guide)
         try:
             reply = engine.view(sid)
         except SessionNotFound:
             return expired(request)
-        return render_reply(request, sid, reply)
+        return render_reply(request, sid, reply, show_guide=show_guide)
 
     @app.post("/start")
     async def start(request: Request) -> Response:
@@ -664,7 +694,11 @@ def create_app(
             end_session(old)
         sid, reply = engine.start(lang)
         store.admit(sid)
-        response = render(request, reply.view.value, lang=lang, sid=sid, reply=reply)
+        # Admitted: the entry choice with the usage / data notice on top, this
+        # once (a reload or the close button is a plain GET / without it).
+        response = render(
+            request, reply.view.value, lang=lang, sid=sid, reply=reply, show_guide=True
+        )
         set_session_cookie(response, sid, secure=secure)
         return response
 
