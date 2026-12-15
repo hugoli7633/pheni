@@ -19,10 +19,17 @@ class _Strict(BaseModel):
 
 
 class ClarifyOutput(_Strict):
-    """Which of the four elements are still missing, and one follow-up question."""
+    """Which of the four elements are still missing, and one follow-up question.
+
+    ``off_topic`` (added 2026-12; outputs without it still validate as
+    false): the member's latest message is unrelated to a workplace opinion
+    or feedback on this system. The app then shows a fixed localized notice
+    above the question; it is never counted as a guard strike.
+    """
 
     missing: list[Element] = Field(max_length=4)
     question: str = Field(max_length=MAX_QUESTION_CHARS)
+    off_topic: bool = False
 
     @field_validator("question")
     @classmethod

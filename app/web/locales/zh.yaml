@@ -134,7 +134,8 @@ errors:
   GUARD_INPUT_PASTE: 行数太多了。请不要整段粘贴，写下要点就好。
   GUARD_INPUT_BINARY: 内容里有无法发送的字符。请只输入文字。
   GUARD_RATE_SESSION: 请稍等片刻再发送。
-  GUARD_OFF_TOPIC: 抱歉，フェニ酱只负责听取大家对职场的意见（或对本系统的反馈）。请告诉我你在工作中遇到的问题。
+  GUARD_OFF_TOPIC: 抱歉，这个请求在这里不作回答。フェニ酱是专门听取大家对职场的意见和对本系统的感想的窗口。{back}
+  GUARD_OFF_TOPIC_LAST: 抱歉，这个请求在这里同样不作回答。フェニ酱是专门听取大家对职场的意见和对本系统的感想的窗口。另外，如果再收到一次与意见无关的请求，对话将会结束，目前为止的内容也会被清除。{back}
   GUARD_OFF_TOPIC_END: 由于连续收到与职场意见无关的请求，本次对话已结束，内容已清除。如有意见，欢迎重新开始。
   GUARD_BUSY: 现在有点忙，请稍后再试。
   GUARD_MAINTENANCE: 系统正在维护中。
@@ -145,6 +146,16 @@ errors:
   GUARD_ACCESS_THROTTLED: 当前访问较多。请等待约 1 分钟后再试。
   GUARD_ACCESS_UNAVAILABLE: 暂时无法验证访问码。请稍后再试。
   GUARD_ACCESS_REQUIRED: 请先输入访问码。
+
+# Off-topic replies. {back} in GUARD_OFF_TOPIC / GUARD_OFF_TOPIC_LAST is
+# filled with one of the back_* lines (where the member is in the flow).
+# llm_notice: shown above the next follow-up question when the model judged
+# the member's message unrelated (no strike is counted for that).
+off_topic:
+  back_question: 方便的话，请回答下方最后一个问题。
+  back_opinion: 如果工作中有让你在意的事情，请告诉我。
+  back_feedback: 如果对本系统有什么感想，请告诉我。
+  llm_notice: 抱歉，刚才的内容似乎与职场意见无关，这里不作回答。
 
 busy:
   heading: 现在有点忙

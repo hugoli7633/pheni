@@ -380,7 +380,7 @@ def test_off_topic_layer_strikes_and_end():
         codes.append((d.error_code, d.end_session, d.status_code))
     assert codes == [
         ("GUARD_OFF_TOPIC", False, 200),
-        ("GUARD_OFF_TOPIC", False, 200),
+        ("GUARD_OFF_TOPIC_LAST", False, 200),
         ("GUARD_OFF_TOPIC_END", True, 200),
     ]
 
@@ -673,4 +673,4 @@ def test_off_topic_layer_uses_session_flow():
     for text in SYSTEM_PROMPT_FEEDBACK:
         assert run(g.check_parts("message", {"text": text}, "live-fb")).allowed
         d = run(g.check_parts("message", {"text": text}, "live-op"))
-        assert d.error_code == "GUARD_OFF_TOPIC"
+        assert d.error_code in ("GUARD_OFF_TOPIC", "GUARD_OFF_TOPIC_LAST")

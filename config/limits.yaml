@@ -18,10 +18,10 @@ session_budget:
   # compute protection for a local model. Every call resends the system
   # prompt and the member's whole description so far, so the cost grows
   # with the member's text: over a maximal flow (3 clarify turns,
-  # categorize, anonymize, 3 revisions) system prompts are about 13.4k
+  # categorize, anonymize, 3 revisions) system prompts are about 13.8k
   # estimated tokens (ja), and a member who writes input.max_message_chars
   # (800) at every turn and revision note adds about 21k of their own text
-  # plus about 3.4k of previous summaries and notes. That flow is ~40.2k
+  # plus about 3.4k of previous summaries and notes. That flow is ~40.6k
   # (ja) and must stay under 75% of this value
   # (tests/unit/test_guard_budget_fit.py). Raise this together with
   # input.max_message_chars. The count uses the server-reported usage when

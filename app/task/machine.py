@@ -53,6 +53,7 @@ from app.task.handlers import Handlers, JsonLLM
 from app.task.identifiers import scrub
 from app.task.maternity import accept_variant
 from app.task.prompts import PromptLoader
+from app.task.repeat import avoid_verbatim_repeat
 from app.task.schemas import MAX_SUMMARY_CHARS
 from app.task.session_store import InMemorySessionStore, SessionNotFound
 from app.task.submit import Submission, SubmissionKind, SubmitHook, TicketStatusLookup
@@ -182,6 +183,9 @@ class Reply:
     revisions_left: int | None = None
     error: ErrorCode | None = None
     ended: bool = False
+    # CLARIFY only: the model judged the member's last message unrelated;
+    # the page shows a fixed "not answered here" notice above the question.
+    off_topic: bool = False
 
 
 # ---------------------------------------------------------------- state
@@ -195,6 +199,7 @@ class TaskState:
     clarify_count: int = 0
     revision_count: int = 0
     question: str | None = None
+    off_topic: bool = False  # the model judged the last message unrelated
     category: str | None = None
     summary: str | None = None  # the generalised summary
     maternity_summary: str | None = None  # accepted maternity variant, or None
@@ -206,6 +211,7 @@ class TaskState:
 
     def wipe(self) -> None:
         self.question = None
+        self.off_topic = False
         self.category = None
         self.summary = None
         self.maternity_summary = None
@@ -345,6 +351,7 @@ class TaskEngine:
             "flow": st.flow,
             "lang": st.lang,
             "question": st.question if st.state == State.CLARIFY else None,
+            "off_topic": st.off_topic and st.state == State.CLARIFY,
             "summary": st.summary if st.state in (State.CONFIRM, State.ANONYMIZE) else None,
             "maternity_summary": st.maternity_summary if st.state == State.CONFIRM else None,
             "keep_maternity": st.keep_maternity and st.state == State.CONFIRM,
@@ -396,6 +403,7 @@ class TaskEngine:
         st.degraded = True
         st.degrade_code = code or "LLM_UNAVAILABLE"
         st.question = None
+        st.off_topic = False
         self._clear_variant(st)
         log_event(logger, "task.degraded", error_code=st.degrade_code)
         self._move(st, State.ANONYMIZE)
@@ -473,11 +481,14 @@ class TaskEngine:
                 return self._degrade(st, code)
             if clar.missing:
                 st.clarify_count += 1
-                st.question = clar.question
+                # Shown as a notice only; never a guard strike.
+                st.off_topic = clar.off_topic
+                st.question = avoid_verbatim_repeat(clar.question, self._questions(sid), st.lang)
                 self._store.append(sid, ROLE_ASSISTANT, st.question)
                 return self._reply(st)
         # Nothing missing, or follow-up limit reached: move on.
         st.question = None
+        st.off_topic = False
         return await self._categorize(sid, st)
 
     async def _categorize(self, sid: str, st: TaskState) -> Reply:
