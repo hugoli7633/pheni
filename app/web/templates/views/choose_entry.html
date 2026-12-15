@@ -1,4 +1,7 @@
 {% if show_guide %}{% include "_guide.html" %}{% endif %}
+{# Without JS the notice is a non-modal <dialog open>: inert keeps Tab and
+   clicks off the page behind it. app.js removes it after showModal(). #}
+<div class="entry-choice"{% if show_guide %} inert data-guide-inert{% endif %}>
 <form class="lang-switch" method="post" action="/lang" aria-labelledby="lang-switch-label">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
   <span id="lang-switch-label" class="lang-switch-label">{{ t.lang_switch.label }}</span>
@@ -20,3 +23,4 @@
   <p id="hint-feedback" class="hint">{{ t.start.feedback_hint }}</p>
 </form>
 <p class="guide-link"><a href="/?guide=1">{{ t.guide.link }}</a></p>
+</div>
