@@ -78,7 +78,7 @@ button, a.button {
   text-decoration: none;
   cursor: pointer;
 }
-button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+button.primary, a.button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
 button.secondary { background: transparent; }
 button[disabled] { opacity: .6; cursor: progress; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
@@ -144,3 +144,39 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 .announcement-info { background: var(--notice-bg); color: var(--fg); }
 .announcement-warning { background: var(--dev-bg); color: var(--dev-fg); }
 .announcement-critical { background: var(--error-bg); color: var(--error-fg); font-weight: 600; }
+
+/* Access page: just the code. */
+.access-form { margin-top: 1rem; }
+.access-form .hint { font-size: .85rem; }
+.guide-link { margin-top: 2rem; border-top: 1px solid var(--border); padding-top: .75rem; font-size: .92rem; }
+.guide-link a { color: var(--accent); }
+
+/* "How it works / your data" (_guide.html). Server-rendered <dialog open>, so
+   it must look like a modal card without JavaScript too: a fixed, centred,
+   scrollable card with a dimming shadow. app.js upgrades it to showModal(). */
+.guide-dialog {
+  position: fixed; inset: 0; z-index: 10;
+  margin: auto;
+  width: min(36rem, calc(100% - 2rem));
+  height: fit-content;
+  max-height: calc(100% - 2rem);
+  overflow: auto;
+  padding: 1rem 1.25rem;
+  background: var(--card);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: .75rem;
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, .45), 0 .5rem 2rem rgba(0, 0, 0, .3);
+}
+.guide-dialog:modal { box-shadow: 0 .5rem 2rem rgba(0, 0, 0, .3); }
+.guide-dialog::backdrop { background: rgba(0, 0, 0, .45); }
+.guide-dialog h2 { margin: .25rem 0 .5rem; font-size: 1.25rem; }
+.guide-dialog h2:focus { outline: none; }
+.guide-dialog h2:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.guide-dialog h3 { font-size: 1rem; margin: 1rem 0 .25rem; }
+.guide-dialog ul { padding-left: 1.2rem; margin: .25rem 0; }
+.guide-dialog li { margin: .2rem 0; font-size: .95rem; }
+.guide-dialog .guide-close { margin: 0; position: sticky; bottom: -1rem; background: var(--card); padding: .25rem 0 .5rem; }
+.guide-dialog .guide-close a.button { margin: 0; }
+.guide-dialog .guide-close a.button { display: block; text-align: center; }
+.guide-dialog a { color: var(--accent); }

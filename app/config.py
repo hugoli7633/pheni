@@ -71,6 +71,11 @@ class WebSettings:
     cookie_secure: bool = True
 
 
+# The public repository (code and prompts). Linked from the footer of every
+# page, with the deployed commit; PHENI_SOURCE_URL overrides it (a fork).
+DEFAULT_SOURCE_URL = "https://github.com/hugoli7633/pheni"
+
+
 @dataclass(frozen=True)
 class Settings:
     llm: LLMSettings = field(default_factory=LLMSettings)
@@ -78,7 +83,7 @@ class Settings:
     session_max_age_s: float = 1800.0
     session_sweep_interval_s: float = 30.0
     commit_sha: str | None = None
-    source_url: str | None = None
+    source_url: str | None = DEFAULT_SOURCE_URL
     # Default conversation language, used when the member has not picked one
     # and the browser's Accept-Language does not say ja or zh. Each session
     # carries its own language (TaskState.lang).
@@ -116,7 +121,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         session_max_age_s=_float(env, "PHENI_SESSION_MAX_AGE_S", 1800.0),
         session_sweep_interval_s=_float(env, "PHENI_SESSION_SWEEP_INTERVAL_S", 30.0),
         commit_sha=env.get("PHENI_COMMIT_SHA") or None,
-        source_url=env.get("PHENI_SOURCE_URL") or None,
+        source_url=env.get("PHENI_SOURCE_URL") or DEFAULT_SOURCE_URL,
         lang=_lang(env),
         storage=StorageSettings(
             data_dir=Path(_get(env, "PHENI_DATA_DIR", "data")),
