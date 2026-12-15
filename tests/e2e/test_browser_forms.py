@@ -1,9 +1,10 @@
 """End to end in a real headless Chromium: the forms really post.
 
-Not part of CI (Playwright and a browser are not installed there; CI runs
-tests/unit and tests/privacy only). Run locally:
+Runs in CI as the separate, non-required ``e2e`` job (.github/workflows/ci.yml),
+which sets PHENI_E2E_REQUIRED=1 so a missing Playwright or browser fails
+instead of skipping. Run locally:
 
-    uvx --from playwright playwright install chromium   # once
+    uv run --with playwright playwright install chromium   # once
     uv run --with playwright pytest tests/e2e -q
 
 No request header is injected: the browser sends its own Origin /
@@ -24,9 +25,13 @@ from pathlib import Path
 
 import pytest
 
-sync_api = pytest.importorskip(
-    "playwright.sync_api", reason="needs Playwright: uv run --with playwright pytest tests/e2e"
-)
+REQUIRED = os.environ.get("PHENI_E2E_REQUIRED") == "1"
+if REQUIRED:
+    import playwright.sync_api as sync_api
+else:
+    sync_api = pytest.importorskip(
+        "playwright.sync_api", reason="needs Playwright: uv run --with playwright pytest tests/e2e"
+    )
 
 from app.guard.access_code import rotate  # noqa: E402
 
@@ -87,6 +92,8 @@ def browser() -> Iterator[object]:
         try:
             b = p.chromium.launch()
         except sync_api.Error as e:  # browser not installed
+            if REQUIRED:
+                raise
             pytest.skip(f"Chromium not available: {e}")
         yield b
         b.close()
@@ -94,6 +101,28 @@ def browser() -> Iterator[object]:
 
 def _view(page) -> str:  # type: ignore[no-untyped-def]
     return page.locator("main").get_attribute("data-view") or ""
+
+
+def _check_focus_stays_in_notice(page, js: bool) -> None:  # type: ignore[no-untyped-def]
+    """Tab never reaches the page behind the notice; its close link stays reachable.
+
+    Without JS the <dialog open> is not modal, so this rests on the server
+    rendering the background ``inert``; with JS, showModal() does it (and app.js
+    drops the inert attributes).
+    """
+    assert page.locator("[inert]").count() == (0 if js else 3)
+    reached_close = False
+    for _ in range(12):
+        page.keyboard.press("Tab")
+        focused = page.locator(":focus")
+        if focused.count() == 0:  # focus left the document (browser UI)
+            continue
+        assert page.locator("dialog[data-guide]:focus-within").count() == 1, focused.evaluate(
+            "el => el.outerHTML"
+        )
+        assert page.locator('button[name="entry"]:focus').count() == 0
+        reached_close = reached_close or page.locator("[data-guide-close]:focus").count() == 1
+    assert reached_close
 
 
 @pytest.mark.parametrize("js", [True, False], ids=["htmx", "nojs"])
@@ -114,10 +143,12 @@ def test_member_can_post_every_form(server, browser, js):  # type: ignore[no-unt
     page.click(".access-form button[type=submit]")
     page.wait_for_selector("dialog[data-guide]")
     assert _view(page) == "choose_entry"
+    _check_focus_stays_in_notice(page, js)
 
     page.click("[data-guide-close]")  # JS: closes in place; no JS: GET /
     page.wait_for_selector("dialog", state="detached")
     assert _view(page) == "choose_entry"
+    assert page.locator("[inert]").count() == 0
 
     page.click('button[name="entry"][value="opinion"]')
     page.wait_for_selector('main[data-view="describe"]')

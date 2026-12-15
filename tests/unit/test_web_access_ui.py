@@ -178,3 +178,49 @@ def test_csp_unchanged_and_no_external_loads(tmp_path):
     for href in re.findall(r'<a href="(https?://[^"]+)"([^>]*)>', r.text):
         assert href[0].startswith(DEFAULT_SOURCE_URL)
         assert 'rel="noopener noreferrer"' in href[1]
+
+
+INERT_RE = re.compile(r"<(\w+)[^>]*\sinert[\s>]")
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_notice_mentions_shared_access_code_stored_as_hash(gated, lang):  # noqa: F811
+    # Same facts as docs/for-members.md, section 2 step 1 (ja and zh).
+    t = load_locale(lang)
+    words = ("社員全員で共有", "ハッシュだけ") if lang == "ja" else ("全员共用", "哈希")
+    (point,) = [p for p in t["guide"]["data"] if all(w in p for w in words)]
+    b, _ = gated()
+    _switch(b, lang)
+    r = b.post("/access", {"code": CODE, "lang": lang})
+    dialog = r.text.split("<dialog", 1)[1].split("</dialog>", 1)[0]
+    assert point in dialog
+
+
+def test_background_inert_only_while_notice_shown(gated):  # noqa: F811
+    b, _ = gated()
+    b.get("/")
+    page = b.post("/access", {"code": CODE}).text
+    assert DIALOG_RE.search(page)
+    # The entry buttons and the header / footer sit in inert containers ...
+    assert sorted(INERT_RE.findall(page)) == ["div", "footer", "header"]
+    behind = page.split("</dialog>", 1)[1]
+    inert_div = behind.split("<div", 1)[1].split("</main>", 1)[0]
+    assert re.match(r"[^>]*\sinert[\s>]", inert_div)
+    assert 'name="entry"' in inert_div and 'action="/lang"' in inert_div
+    # ... while the dialog (and its close link) is not inside any of them.
+    before = page.split("<dialog", 1)[0]
+    assert "inert" not in before.split("<main", 1)[1]
+    dialog = page.split("<dialog", 1)[1].split("</dialog>", 1)[0]
+    assert "inert" not in dialog and "data-guide-close" in dialog
+    # Without the notice nothing is inert.
+    r = b.get("/")
+    assert view_of(r.text) == "choose_entry" and not DIALOG_RE.search(r.text)
+    assert "inert" not in r.text
+    assert "inert" not in b.post("/start", {"entry": "status"}).text
+
+
+def test_background_inert_in_htmx_partial(gated):  # noqa: F811
+    b, _ = gated()
+    b.get("/")
+    r = b.post("/access", {"code": CODE}, headers={"HX-Request": "true"})
+    assert DIALOG_RE.search(r.text) and INERT_RE.findall(r.text) == ["div"]

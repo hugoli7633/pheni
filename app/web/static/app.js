@@ -25,6 +25,15 @@
     });
   }
 
+  // Without JS the page behind the notice is rendered inert (data-guide-inert).
+  function releaseInert() {
+    var els = document.querySelectorAll("[data-guide-inert]");
+    for (var i = 0; i < els.length; i++) {
+      els[i].removeAttribute("inert");
+      els[i].removeAttribute("data-guide-inert");
+    }
+  }
+
   // The usage / data notice (_guide.html) is a server-rendered <dialog open>
   // whose close button is a plain GET /. With JavaScript it becomes a modal
   // (focus stays inside, Esc closes) and closes in place.
@@ -35,6 +44,8 @@
     if (typeof dialog.showModal === "function") {
       dialog.close();
       dialog.showModal();
+      // The modal now blocks the page itself; drop the no-JS inert fallback.
+      releaseInert();
     }
     var heading = dialog.querySelector("[data-autofocus]");
     if (heading) heading.focus();
@@ -49,6 +60,7 @@
       // close() above queues a "close" event before showModal() reopens it.
       if (dialog.open) return;
       dialog.remove();
+      releaseInert();
       var h1 = document.querySelector("#main h1");
       if (h1) {
         if (!h1.hasAttribute("tabindex")) h1.setAttribute("tabindex", "-1");
