@@ -136,7 +136,8 @@ errors:
   GUARD_INPUT_PASTE: 行数が多すぎます。貼り付けではなく、要点を書いてください。
   GUARD_INPUT_BINARY: 送れない文字が含まれています。文字だけで書いてください。
   GUARD_RATE_SESSION: 少し間をあけてから、もう一度送ってください。
-  GUARD_OFF_TOPIC: ごめんなさい、フェニ酱は職場についてのご意見（またはこのシステムへのフィードバック）をうかがう専用のアシスタントです。職場で気になっていることを教えてください。
+  GUARD_OFF_TOPIC: ごめんなさい、そのご依頼にはここではお答えしていません。フェニ酱は、職場についてのご意見やこのシステムへのご感想をうかがうための窓口です。{back}
+  GUARD_OFF_TOPIC_LAST: ごめんなさい、そのご依頼にもここではお答えしていません。フェニ酱は、職場についてのご意見やこのシステムへのご感想をうかがうための窓口です。なお、ご意見と関係のないご依頼がもう一度あると、会話はそこで終了し、ここまでの内容は消去されます。{back}
   GUARD_OFF_TOPIC_END: 職場についてのご意見とは関係のないご依頼が続いたため、会話を終了しました。内容は消去されています。ご意見があるときは、また最初からどうぞ。
   GUARD_BUSY: 現在混み合っています。少し時間をおいてから、もう一度お試しください。
   GUARD_MAINTENANCE: ただいまメンテナンス中です。
@@ -147,6 +148,16 @@ errors:
   GUARD_ACCESS_THROTTLED: 現在アクセスが集中しています。1 分ほど待ってから、もう一度お試しください。
   GUARD_ACCESS_UNAVAILABLE: 現在アクセスコードを確認できません。少し時間をおいてからお試しください。
   GUARD_ACCESS_REQUIRED: 先にアクセスコードを入力してください。
+
+# Off-topic replies. {back} in GUARD_OFF_TOPIC / GUARD_OFF_TOPIC_LAST is
+# filled with one of the back_* lines (where the member is in the flow).
+# llm_notice: shown above the next follow-up question when the model judged
+# the member's message unrelated (no strike is counted for that).
+off_topic:
+  back_question: よろしければ、いちばん下の質問へのお答えをお聞かせください。
+  back_opinion: 職場で気になっていることがあれば、教えてください。
+  back_feedback: このシステムについてのご感想があれば、教えてください。
+  llm_notice: ごめんなさい、いただいた内容は職場へのご意見とは関係がないようなので、ここではお答えしていません。
 
 busy:
   heading: 現在混み合っています

@@ -240,6 +240,17 @@ class BudgetLayer:
 
 
 class OffTopicLayer:
+    """Rule-based off-topic redirect. Each hit is a strike; the reply code
+    tells the member how far they are from the end:
+
+    * ``GUARD_OFF_TOPIC``       not answered here; back to the open question
+    * ``GUARD_OFF_TOPIC_LAST``  the same, plus: one more ends the session
+    * ``GUARD_OFF_TOPIC_END``   the session is ended and wiped
+
+    Only this layer counts strikes. An off-topic judgement by the LLM
+    (``ClarifyOutput.off_topic``) only shows a notice, so a model false
+    positive can never end a session."""
+
     name = "off_topic"
 
     def __init__(self, max_strikes: int) -> None:
@@ -255,6 +266,8 @@ class OffTopicLayer:
         st.off_topic_strikes += 1
         if self.max_strikes and st.off_topic_strikes >= self.max_strikes:
             return reject("GUARD_OFF_TOPIC_END", 200, end_session=True)
+        if self.max_strikes and st.off_topic_strikes == self.max_strikes - 1:
+            return reject("GUARD_OFF_TOPIC_LAST", 200)
         return reject("GUARD_OFF_TOPIC", 200)
 
 

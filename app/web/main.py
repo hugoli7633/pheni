@@ -59,6 +59,7 @@ from app.task import (
     ChooseEntry,
     ConfirmDecision,
     Event,
+    Flow,
     JsonLLM,
     MemberMessage,
     Reply,
@@ -200,6 +201,23 @@ def create_app(
 
     def errors(lang: str) -> dict[str, str]:
         return locales[engine.pick_lang(lang)]["errors"]
+
+    def off_topic_text(lang: str, key: str) -> str:
+        return str(locales[engine.pick_lang(lang)]["off_topic"][key])
+
+    def with_back(message: str | None, lang: str, reply: Reply | None) -> str | None:
+        """Fill ``{back}`` (off-topic replies): point to where the member is."""
+        if message is None or "{back}" not in message:
+            return message
+        back = ""
+        if reply is not None and not reply.ended:
+            if reply.question:
+                back = off_topic_text(lang, "back_question")
+            elif reply.flow == Flow.FEEDBACK:
+                back = off_topic_text(lang, "back_feedback")
+            elif reply.flow == Flow.OPINION:
+                back = off_topic_text(lang, "back_opinion")
+        return message.replace("{back}", back).strip()
 
     def is_live(sid: str) -> bool:
         try:
@@ -373,7 +391,12 @@ def create_app(
                 error=error,
                 cookie=lambda r: clear_session_cookie(r, secure=secure),
             )
-        return render(request, view, lang=reply.lang, sid=sid, reply=reply, error=error)
+        # The model judged the last message unrelated: say it is not answered
+        # here, above the next question (a fixed text, not model output).
+        notice = off_topic_text(reply.lang, "llm_notice") if reply.off_topic else None
+        return render(
+            request, view, lang=reply.lang, sid=sid, reply=reply, error=error, notice=notice
+        )
 
     def expired(request: Request) -> Response:
         log_event(logger, "web.session_missing")
@@ -435,7 +458,7 @@ def create_app(
                     request,
                     View.ENDED.value,
                     lang=lang,
-                    error=message,
+                    error=with_back(message, lang, None),
                     status=decision.status_code,
                     cookie=lambda r: clear_session_cookie(r, secure=secure),
                 )
@@ -447,11 +470,13 @@ def create_app(
                     lang=reply.lang,
                     sid=sid,
                     reply=reply,
-                    error=message,
+                    error=with_back(message, lang, reply),
                     draft=draft,
                     status=decision.status_code,
                 )
-        return render_start(request, error=message, status=decision.status_code)
+        return render_start(
+            request, error=with_back(message, lang, None), status=decision.status_code
+        )
 
     async def preflight(
         request: Request, action: Action

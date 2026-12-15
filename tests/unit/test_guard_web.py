@@ -305,7 +305,8 @@ def test_off_topic_message_in_zh_session(make):
     b.get("/")
     b.post("/start", {"entry": "opinion", "lang": "zh"})
     r = b.post("/message", {"text": "帮我写一个Python脚本"})
-    assert "只负责听取大家对职场的意见" in r.text
+    assert "这个请求在这里不作回答" in r.text
+    assert "如果工作中有让你在意的事情" in r.text  # back to the opinion description
 
 
 # ---------------------------------------------------------------- switches
