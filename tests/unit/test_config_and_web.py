@@ -42,7 +42,7 @@ def test_healthz_and_headers():
     assert r.status_code == 200
     assert r.json() == {"status": "ok", "commit": "abcdef1234"}
     assert r.headers["cache-control"] == "no-store"
-    assert r.headers["referrer-policy"] == "no-referrer"
+    assert r.headers["referrer-policy"] == "same-origin"
 
 
 def test_no_openapi_docs_exposed():

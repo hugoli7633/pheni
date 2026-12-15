@@ -72,6 +72,13 @@ def same_origin(request: Request) -> bool:
 
     Non-browser clients (and old browsers) send neither header; they are
     still subject to the CSRF token and the SameSite=Strict cookie.
+
+    ``Origin: null`` is what a browser sends for a POST from a page with
+    ``Referrer-Policy: no-referrer`` (the policy is ``same-origin`` now, but a
+    page cached or still open from before may post that way), and also from
+    sandboxed frames or ``data:`` pages. It is accepted only together with
+    ``Sec-Fetch-Site: same-origin``, which the browser sets and no other site
+    can forge.
     """
     site = request.headers.get("sec-fetch-site")
     if site is not None and site not in _SAFE_FETCH_SITES:
@@ -79,7 +86,7 @@ def same_origin(request: Request) -> bool:
     origin = request.headers.get("origin")
     if origin is not None:
         if origin == "null":
-            return False
+            return site == "same-origin"
         host = request.headers.get("host", "")
         netloc = origin.split("://", 1)[-1]
         if netloc != host:
