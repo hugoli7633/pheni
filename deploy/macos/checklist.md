@@ -87,17 +87,41 @@ member the URL. Every item is either a command to run or a thing to verify.
 
 ## 4. Storage outbox (PROJECT_SPEC §6)
 
-- [ ] An **rclone remote** for the representative's Google Drive is configured
-  on *their* machine (`rclone config`), e.g. `gdrive:` — the server only
-  writes `{$PHENI_DATA_DIR}/outbox/*.age`; syncing is a manual/CLI step, never
-  a server cron (keeps the server's egress list empty).
-- [ ] Test the round trip once: submit something, confirm the `.age` file
-  appears in the outbox, `rclone copy` it, `pheni decrypt` it back.
+- [ ] An **rclone remote `gdrive`** for the representative's Google Drive is
+  configured **on the Mac mini** with `scope=drive.file`, and its config is
+  owner-only (see README.md → "Outbox upload"):
+
+  ```sh
+  rclone config show gdrive | grep -E '^(type|scope)'   # drive / drive.file
+  stat -f '%Lp' ~/.config/rclone/rclone.conf           # 600
+  rclone lsd gdrive: | grep pheni-outbox
+  ```
+
+- [ ] The **upload job is loaded**:
+
+  ```sh
+  launchctl print gui/$(id -u)/com.pheni.upload | grep -E 'state|run interval|last exit code'
+  # run interval = 300; last exit code = 0 after the first run
+  ```
+
+- [ ] **Round trip once**: submit a test summary, confirm a `.age` file
+  appears in `{$PHENI_DATA_DIR}/outbox/`, run
+  `launchctl kickstart gui/$(id -u)/com.pheni.upload` (or wait ≤ 5 min), check
+  the outbox is empty again and `logs/upload.log` has no new error, then on
+  the representative's machine `rclone sync gdrive:pheni-outbox
+  ~/pheni-work/inbox` and `pheni decrypt` it back (docs/handover.md §3).
+- [ ] **Retry works**: with the network off (or `PHENI_RCLONE_REMOTE` pointing
+  at a missing remote), a new `.age` file stays in the outbox; once it is back,
+  the next run uploads it.
+- [ ] rclone's shared Google client_id is rate limited from **2027-04-01**:
+  before then, switch the `gdrive` remote to an own client_id (README.md →
+  "Google client_id").
 
 ## 5. Services and funnel
 
 - [ ] `launchctl print gui/$(id -u)/com.pheni.llm`, `.../com.pheni.app` and
-      `.../com.pheni.caddy` all show `state = running`.
+      `.../com.pheni.caddy` all show `state = running` (`com.pheni.upload`
+      is periodic: `state = not running` between runs is normal).
 - [ ] **Model server bound to loopback only, with the eval flags**:
 
       ```sh

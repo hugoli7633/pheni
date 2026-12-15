@@ -138,7 +138,7 @@ def test_dry_run_renders_valid_plists_without_changing_home(
     )
     assert result.returncode == 0, result.stderr
     paths = RENDERED_PLIST.findall(result.stdout)
-    assert len(paths) == 3, f"expected three rendered plists, got: {result.stdout}"
+    assert len(paths) == 4, f"expected four rendered plists, got: {result.stdout}"
 
     by_label = {}
     for raw in paths:
@@ -153,11 +153,17 @@ def test_dry_run_renders_valid_plists_without_changing_home(
             "__UV__",
             "__CADDY__",
             "__LLAMA_SERVER__",
+            "__RCLONE__",
             "__ENV_FILE__",
         ):
             assert placeholder not in raw_text, f"{placeholder} survived rendering"
 
-    assert set(by_label) == {"com.pheni.app", "com.pheni.caddy", "com.pheni.llm"}
+    assert set(by_label) == {
+        "com.pheni.app",
+        "com.pheni.caddy",
+        "com.pheni.llm",
+        "com.pheni.upload",
+    }
     app = by_label["com.pheni.app"]
     assert app["ThrottleInterval"] == 10
     assert app["KeepAlive"] is True and app["RunAtLoad"] is True
