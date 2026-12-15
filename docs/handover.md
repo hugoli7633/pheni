@@ -68,9 +68,10 @@ eval "$(uv run python scripts/dev_keygen.py)"
 ### 2.3 Mac mini 和 Tailscale 账号
 
 - **Mac mini**（家里的服务器，PROJECT_SPEC §9）：需要登录密码 / SSH 访问。
-  上面跑着两个 per-user LaunchAgent（`com.pheni.app` 和 `com.pheni.caddy`）、
-  一个本地 LLM 运行时（Ollama / llama.cpp / MLX，原生运行，不受 launchd 管理），
-  以及 rclone 同步（在你自己的电脑上配置）。
+  上面跑着四个 per-user LaunchAgent：`com.pheni.llm`（本地模型 llama-server）、
+  `com.pheni.app`、`com.pheni.caddy`，以及 `com.pheni.upload`（每 5 分钟用 rclone 把 `outbox/*.age` 密文移到你的
+  Google Drive `gdrive:pheni-outbox`；上传失败的文件留在 outbox 里下次重试，见
+  deploy/macos/README.md「Outbox upload」）。你自己电脑上另配一个 rclone 拉取。
 - **Tailscale 账号**：需要被加入 tailnet（或拿到账号），Funnel 需要在
   admin console → Settings → Funnel 中开启。公开 URL 形如
   `https://<machine>.<tailnet>.ts.net`，用 `tailscale funnel status` 查看。
@@ -84,7 +85,8 @@ eval "$(uv run python scripts/dev_keygen.py)"
 
 ### 第 1 步：解密
 
-服务器只写加密文件到 `{$PHENI_DATA_DIR}/outbox/*.age`。先用你自己配置的 rclone
+服务器只写加密文件到 `{$PHENI_DATA_DIR}/outbox/*.age`，由 Mac mini 上的
+`com.pheni.upload` 定时上传到你的 Google Drive（`gdrive:pheni-outbox`）。先用你自己配置的 rclone
 把密文同步到本地（`pheni decrypt` 不会调用 rclone）。工作目录放在**仓库之外**（下面用
 `~/pheni-work`）；`pheni decrypt` 拒绝把明文写进 git 工作区：
 

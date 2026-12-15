@@ -3,7 +3,8 @@
 Everything here runs as a **per-user LaunchAgent** (`gui/$UID`, no sudo) on the
 Mac mini: the local model (llama.cpp `llama-server`), the app and Caddy are
 supervised by launchd and restarted when they exit; Caddy is exposed through
-Tailscale Funnel. The model runs natively on the host (Metal GPU, PROJECT_SPEC
+Tailscale Funnel. A fourth, periodic job (`com.pheni.upload`) moves the
+encrypted outbox to the representative's Google Drive with rclone. The model runs natively on the host (Metal GPU, PROJECT_SPEC
 §9); the app only needs `PHENI_LLM_BASE_URL` pointing at it, so another
 OpenAI-compatible runtime can replace `com.pheni.llm` without code changes.
 
@@ -14,7 +15,8 @@ OpenAI-compatible runtime can replace `com.pheni.llm` without code changes.
 | `com.pheni.app.plist.template` | LaunchAgent for `uv run python -m app` (via `run-app.sh`) |
 | `com.pheni.caddy.plist.template` | LaunchAgent for Caddy (via `run-caddy.sh`) |
 | `com.pheni.llm.plist.template` | LaunchAgent for llama.cpp `llama-server` (via `run-llm.sh`) |
-| `run-app.sh` / `run-caddy.sh` / `run-llm.sh` | wrappers that source the 0600 env file (launchd cannot) and exec the service |
+| `com.pheni.upload.plist.template` | periodic LaunchAgent (every 300 s) that moves `outbox/*.age` to Google Drive (via `run-upload.sh`) |
+| `run-app.sh` / `run-caddy.sh` / `run-llm.sh` / `run-upload.sh` | wrappers that source the 0600 env file (launchd cannot) and exec the service |
 | `install.sh` | render plists into `~/Library/LaunchAgents`, create the data dir (0700), `launchctl bootstrap` — idempotent, `--dry-run` supported, never sudo |
 | `uninstall.sh` | `launchctl bootout` + remove plists (data dir and model file kept) |
 | `funnel.md` | exposing Caddy `:8088` via Tailscale Funnel + the TLS-decrypting-proxy caveat |
@@ -38,22 +40,27 @@ PHENI_LLM_TIMEOUT_S=30
 PHENI_LLM_MAX_RETRIES=2
 UV_CACHE_DIR=$HOME/.local/cache/uv      # optional: keep uv's cache under ~/.local
 PHENI_COMMIT_SHA=                       # = git rev-parse HEAD of the deploy
+PHENI_RCLONE_REMOTE=gdrive:pheni-outbox # optional; this is the default
 EOF
 chmod 600 ~/.config/pheni/pheni.env
 
-# 2. Preview, then install (PHENI_LLAMA_SERVER only if llama-server is not on PATH):
+# 2. Configure the rclone remote (see "Outbox upload" below).
+
+# 3. Preview, then install (PHENI_LLAMA_SERVER / PHENI_RCLONE only if the
+#    binary is not on PATH; rclone defaults to ~/.local/bin/rclone):
 export PHENI_LLAMA_SERVER=$HOME/.local/opt/llama.cpp/llama-b13171/llama-server
+export PHENI_RCLONE=$HOME/.local/bin/rclone
 deploy/macos/install.sh --dry-run
 deploy/macos/install.sh
 ```
 
 `install.sh` renders the `__REPO__` / `__DATA_DIR__` / `__UV__` / `__CADDY__`
-/ `__LLAMA_SERVER__` / `__ENV_FILE__` placeholders with `sed`, creates the
-data dir mode 0700, and loads the three jobs (model first, then app, then
-Caddy) with `launchctl bootstrap gui/$UID` (booting out any previous load
-first, so re-running is safe). It never uses sudo. The `uv`, `caddy` and
-`llama-server` paths are taken from `PATH` at install time (or from
-`PHENI_LLAMA_SERVER`) and baked into the plists, because launchd's `PATH`
+/ `__LLAMA_SERVER__` / `__RCLONE__` / `__ENV_FILE__` placeholders with `sed`,
+creates the data dir mode 0700, and loads the four jobs (model first, then
+app, then Caddy, then the upload job) with `launchctl bootstrap gui/$UID` (booting out any previous load
+first, so re-running is safe). It never uses sudo. The `uv`, `caddy`,
+`llama-server` and `rclone` paths are taken from `PATH` at install time (or
+from `PHENI_LLAMA_SERVER` / `PHENI_RCLONE`) and baked into the plists, because launchd's `PATH`
 does not include `~/.local/bin`.
 
 ## Local model (`com.pheni.llm`)
@@ -90,14 +97,85 @@ llama-server -m "$PHENI_LLM_MODEL_PATH" -a "$PHENI_LLM_MODEL" \
   sha256 against the GitHub release asset digest), re-run `install.sh` with
   `PHENI_LLAMA_SERVER` pointing at it, and re-run the eval (report §7).
 
+## Outbox upload (`com.pheni.upload`)
+
+PROJECT_SPEC §2 / §6: encrypted summary (age) → rclone → the representative's
+personal Google Drive. The app only writes `$PHENI_DATA_DIR/outbox/*.age`
+(atomically: a `.tmp` file renamed into place) and makes no network call for
+this; a separate launchd job, every 300 s and once at load, runs
+`run-upload.sh`:
+
+```sh
+"${PHENI_RCLONE:-rclone}" move "$PHENI_DATA_DIR/outbox" "${PHENI_RCLONE_REMOTE:-gdrive:pheni-outbox}" \
+  --include '*.age' --min-age 10s -q --stats 0 --retries 3
+```
+
+- `rclone move` deletes a local file only after its upload is verified. A
+  failed run (network down, token expired) leaves the files in the outbox and
+  the next run retries them: **the outbox is the retry queue**. A missing
+  outbox dir (nothing submitted yet) exits 0 quietly.
+- Only ciphertext leaves the machine. The env file is sourced *without*
+  exporting, so rclone sees no app setting; the job never prints env values
+  or tokens. rclone runs with `-q`, so `logs/upload.log` holds only error
+  lines (its stdout goes to `/dev/null`).
+- `PHENI_RCLONE_REMOTE` (env file, default `gdrive:pheni-outbox`) names the
+  destination; `PHENI_RCLONE` (baked into the plist by `install.sh`, default
+  `~/.local/bin/rclone`) names the binary.
+
+### One-time rclone setup on the Mac mini
+
+Install rclone (official release binary into `~/.local/bin/rclone`, or
+Homebrew), then create the remote — signed in with **the representative's
+own Google account** and limited to files rclone itself creates:
+
+```sh
+rclone config create gdrive drive scope=drive.file
+#  (opens a browser for the Google sign-in; on a headless mini use
+#   `rclone authorize "drive"` on a machine with a browser, as rclone prompts)
+chmod 600 ~/.config/rclone/rclone.conf
+rclone mkdir gdrive:pheni-outbox
+rclone lsd gdrive:                       # pheni-outbox is listed
+```
+
+`scope=drive.file` means the token on the mini can see and change only files
+it uploaded, not the rest of the representative's Drive. The token lives in
+`~/.config/rclone/rclone.conf` (0600); it is the only credential the upload
+needs, and it cannot decrypt anything (the age private key stays offline).
+
+The representative pulls on their own machine with
+`rclone sync gdrive:pheni-outbox ~/pheni-work/inbox` (docs/handover.md §3),
+using their own rclone config there. A `drive.file` token only sees files
+created through the same OAuth client, so give that remote
+`scope=drive.readonly` (or `drive`) — or the same own client_id as the mini.
+
+**Google client_id.** By default rclone uses its own shared OAuth client_id.
+Its quota is shared by all rclone users and is rate limited from 2027-04-01,
+so uploads may then start failing with 403 / rate-limit errors (files simply
+stay in the outbox). To switch to an own client_id: create a Google Cloud
+project, enable the Google Drive API, create an OAuth client of type
+*Desktop app* (consent screen: External, add the representative as a test
+user, or publish it), then
+
+```sh
+rclone config update gdrive client_id=<id> client_secret=<secret>
+rclone config reconnect gdrive:          # re-authorise with the new client
+```
+
+and check `launchctl print gui/$(id -u)/com.pheni.upload` / `logs/upload.log`
+after the next run. See rclone's "Making your own client_id" docs.
+
+Manual run (e.g. before an uninstall): `launchctl kickstart
+gui/$(id -u)/com.pheni.upload`.
+
 ## Env-file rules (enforced by the wrappers)
 
-The wrappers (`run-app.sh`, `run-caddy.sh`, `run-llm.sh`) refuse to start —
-exit 1, message without echoing values — when the env file:
+The wrappers (`run-app.sh`, `run-caddy.sh`, `run-llm.sh`, `run-upload.sh`)
+refuse to start — exit 1, message without echoing values — when the env file:
 
 1. is group/world readable (`chmod 600` it);
 2. has an empty `PHENI_AGE_RECIPIENTS` (app and Caddy only; see above for
-   why the model does not need it);
+   why the model does not need it; the upload job instead needs
+   `PHENI_DATA_DIR`);
 3. contains `AGE-SECRET-KEY` in any letter case (private keys stay offline —
    privacy constraint 4).
 
@@ -111,7 +189,8 @@ the plists set `Umask` 077 so the log files launchd opens are owner-only too.
 ## Logs
 
 `__DATA_DIR__/logs/` holds `app.log`, `app-error.log` (app stdout/stderr),
-`caddy.log` (Caddy stderr; its stdout goes to `/dev/null`) and `llm.log`
+`caddy.log` (Caddy stderr; its stdout goes to `/dev/null`), `upload.log`
+(rclone errors only) and `llm.log`
 (llama-server stderr: load log, errors, request status lines from
 `127.0.0.1`; stdout goes to `/dev/null`). The app logs only event type,
 duration and error code, Caddy has no access-log directive, and llama-server
