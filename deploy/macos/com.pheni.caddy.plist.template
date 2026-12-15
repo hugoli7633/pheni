@@ -5,8 +5,10 @@
 
   Same pattern as com.pheni.app: launchd cannot source an env file, so this
   job runs deploy/macos/run-caddy.sh, which sources the 0600 env file (the
-  Caddyfile reads PHENI_HTTP_PORT / PHENI_DATA_DIR / PHENI_CADDY_ROOT /
-  PHENI_APP_UPSTREAM / PHENI_COMMIT_SHA from it) and execs
+  Caddyfile reads PHENI_HTTP_PORT / PHENI_HTTP_BIND / PHENI_DATA_DIR /
+  PHENI_CADDY_ROOT / PHENI_APP_UPSTREAM / PHENI_COMMIT_SHA from it; the
+  wrapper defaults PHENI_HTTP_BIND to 127.0.0.1 — loopback only, Funnel is
+  the only inbound door) and execs
   "caddy run" with the Caddyfile adapter (flags in run-caddy.sh).
   __CADDY__ is passed through EnvironmentVariables.
 

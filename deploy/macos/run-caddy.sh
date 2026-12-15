@@ -3,8 +3,8 @@
 #
 # launchd cannot source an env file, so this script sources the 0600 env file
 # (default: ~/.config/pheni/pheni.env, override with PHENI_ENV_FILE) — the
-# Caddyfile reads PHENI_HTTP_PORT / PHENI_DATA_DIR / PHENI_CADDY_ROOT /
-# PHENI_APP_UPSTREAM / PHENI_COMMIT_SHA from it — and execs
+# Caddyfile reads PHENI_HTTP_PORT / PHENI_HTTP_BIND / PHENI_DATA_DIR /
+# PHENI_CADDY_ROOT / PHENI_APP_UPSTREAM / PHENI_COMMIT_SHA from it — and execs
 # "caddy run --config deploy/caddy/Caddyfile --adapter caddyfile" (caddy path
 # via PHENI_CADDY, set by the rendered plist; falls back to PATH).
 #
@@ -46,6 +46,13 @@ set +a
 if [ -z "${PHENI_AGE_RECIPIENTS:-}" ]; then
 	die "PHENI_AGE_RECIPIENTS is empty in $ENV_FILE; set the representative's age PUBLIC key(s) (age1...)"
 fi
+
+# The macOS deploy is loopback-only by design: Tailscale Funnel is the only
+# inbound door, so the LAN must not reach the app over plain HTTP (see
+# deploy/macos/funnel.md and the lsof check in deploy/macos/checklist.md).
+# The env file can widen it (e.g. PHENI_HTTP_BIND=0.0.0.0); nothing is echoed.
+: "${PHENI_HTTP_BIND:=127.0.0.1}"
+export PHENI_HTTP_BIND
 
 cd "$REPO_DIR" || die "cannot cd to $REPO_DIR"
 exec "$CADDY" run --config deploy/caddy/Caddyfile --adapter caddyfile

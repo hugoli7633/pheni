@@ -108,6 +108,14 @@ member the URL. Every item is either a command to run or a thing to verify.
       curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8090/slots  # not 200
       ```
 
+- [ ] **Caddy bound to loopback only** (the LAN must not reach the app over
+      plain HTTP; Tailscale Funnel is the only inbound door — see
+      [funnel.md](funnel.md)):
+
+      ```sh
+      lsof -nP -iTCP:8088 -sTCP:LISTEN    # must show 127.0.0.1:8088 only, never *:8088
+      ```
+
 - [ ] **Model restarts on its own**: `launchctl kill SIGTERM
       gui/$(id -u)/com.pheni.llm`, wait ~20 s, the job shows a new pid and
       `/v1/models` answers again. Meanwhile a conversation shows the

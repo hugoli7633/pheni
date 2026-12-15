@@ -55,6 +55,7 @@ time and the alternative contact. No restart needed either.
 | Variable | Default | Meaning |
 |---|---|---|
 | `PHENI_HTTP_PORT` | `8088` | port Caddy listens on (8080 is taken by the local LLM proxy on dev machines) |
+| `PHENI_HTTP_BIND` | `127.0.0.1` | address Caddy listens on. Loopback only by default: on the Mac mini Tailscale Funnel is the only inbound door and the LAN must not reach the app over plain HTTP (`deploy/macos/run-caddy.sh` sets it explicitly). Set `0.0.0.0` where Caddy must be reachable from other hosts (e.g. a container on Linux), or `:` for all interfaces (IPv4+IPv6), exactly what omitting `bind` would do |
 | `PHENI_APP_UPSTREAM` | `127.0.0.1:8000` | app to reverse-proxy to |
 | `PHENI_DATA_DIR` | `/srv/pheni/data` | directory holding `maintenance.flag` |
 | `PHENI_CADDY_ROOT` | `/srv/pheni/deploy/caddy` | directory with the maintenance pages |

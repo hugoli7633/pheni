@@ -29,6 +29,7 @@ cat > ~/.config/pheni/pheni.env <<'EOF'
 PHENI_AGE_RECIPIENTS=age1...            # the representative's PUBLIC key(s)
 PHENI_DATA_DIR=$HOME/.local/share/pheni
 PHENI_CADDY_ROOT=<repo>/deploy/caddy
+PHENI_HTTP_BIND=127.0.0.1               # loopback-only listen; Funnel is the only inbound door (funnel.md)
 PHENI_LLM_BASE_URL=http://127.0.0.1:8090/v1
 PHENI_LLM_MODEL=gemma-4-26b-a4b-it-qat  # also the llama-server alias (-a)
 PHENI_LLM_MODEL_PATH=$HOME/pheni-models/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf

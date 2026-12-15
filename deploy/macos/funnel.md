@@ -1,7 +1,10 @@
 # Tailscale Funnel — exposing Caddy over HTTPS (PROJECT_SPEC §9)
 
-フェニ酱 on the Mac mini listens on **Caddy at `:8088`** (plain HTTP on the
-tailnet / localhost). Tailscale Funnel puts it on the public internet with TLS.
+フェニ酱 on the Mac mini listens on **Caddy at `127.0.0.1:8088`** (plain
+HTTP, loopback only: `PHENI_HTTP_BIND=127.0.0.1`, so no device on the LAN can
+reach the app directly). Tailscale Funnel puts it on the public internet with
+TLS; tailnet devices reach it through tailscaled's proxy, never by connecting
+to the mini's LAN address.
 
 ## Why Funnel
 
@@ -112,8 +115,11 @@ browser ──TCP──▶ Funnel relay ──tailnet──▶ tailscaled (TLS e
    `X-Forwarded-Proto: https` and `Tailscale-Funnel-Request: ?1`.
 3. Caddy trusts only loopback (`trusted_proxies 127.0.0.1/32 ::1/128` in
    `deploy/caddy/Caddyfile`), so it appends its peer:
-   `X-Forwarded-For: <client IP>, 127.0.0.1`. From any other peer (say a
-   tailnet device on :8088) Caddy *replaces* the header with that peer.
+   `X-Forwarded-For: <client IP>, 127.0.0.1`. Because Caddy binds loopback
+   only (`bind {$PHENI_HTTP_BIND:127.0.0.1}`), tailscaled is the only peer
+   that can reach it at all; were `PHENI_HTTP_BIND` ever widened, any other
+   peer (say a tailnet device talking to :8088 directly) would be untrusted:
+   Caddy would *replace* the header with that peer.
 4. The app reads the header only when its direct peer is a trusted proxy
    (`PHENI_TRUSTED_PROXIES`, default `127.0.0.0/8,::1/128`) and takes the
    right-most hop that is not trusted. uvicorn's own proxy-header handling is
