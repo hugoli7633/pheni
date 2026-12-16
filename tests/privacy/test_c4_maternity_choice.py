@@ -52,7 +52,6 @@ from app.task import ConfirmDecision
 from app.task.submit import Submission
 
 from ._flows import (
-    PUBLIC_FEEDBACK,
     Browser,
     FakeClock,
     expect_view,
@@ -616,16 +615,11 @@ def test_feedback_never_offers_the_choice(tmp_path, identity):
         expect_view(b, "confirm_summary")
         b.post("/confirm", {"action": "confirm"})
         # Changed 2026-12-16 (owner decision): feedback is queued for a public
-        # GitHub issue instead of being encrypted (until PR #45: encrypted).
-        # Either way only the generalised text leaves the session, and no
-        # maternity variant is offered.
-        expect_view(b, "feedback_sent" if PUBLIC_FEEDBACK else "ticket_issued")
-    if PUBLIC_FEEDBACK:
-        assert decrypt_all(data_dir, identity) == []
-        assert queued_feedback(data_dir) == [{"lang": "ja", "text": GEN_A}]
-    else:
-        assert [p["summary"] for p in decrypt_all(data_dir, identity)] == [GEN_A]
-        assert queued_feedback(data_dir) == []
+        # GitHub issue instead of being encrypted. Only the generalised text
+        # leaves the session, and no maternity variant is offered.
+        expect_view(b, "feedback_sent")
+    assert decrypt_all(data_dir, identity) == []
+    assert queued_feedback(data_dir) == [{"lang": "ja", "text": GEN_A}]
 
 
 # ---------------------------------------------------------------- 7.
