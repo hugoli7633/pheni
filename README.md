@@ -15,8 +15,8 @@ anonymised summary that the member confirms before anything is kept.
 1. No identity: no login, no name/email. IPs exist only as an in-memory HMAC with a daily-rotating random salt.
 2. Raw conversation lives only in process memory and is wiped on end, idle timeout, max age and shutdown.
 3. Logs contain only event type, duration and error code. Access logs are off.
-4. Only member-confirmed, anonymised summaries are kept, age-encrypted with a public key (P1).
-5. The chat service calls no external AI; its only egress is the configured local OpenAI-compatible endpoint.
+4. Only member-confirmed, anonymised summaries are kept, age-encrypted with a public key (P1). Exception (owner decision 2026-12-16, [PROJECT_SPEC §1](PROJECT_SPEC.md)): feedback about the system (kind=feedback) is anonymised by the local LLM and, after the member is told it will be public and confirms, is published unencrypted as a public GitHub issue (label `member-feedback`) containing only the confirmed anonymised text and its language.
+5. The chat service calls no external AI; its only egress is the configured local OpenAI-compatible endpoint. Exception ([PROJECT_SPEC §1](PROJECT_SPEC.md)): system feedback published as public GitHub issues is public and may be read by maintainers and coding AIs; the chat service still calls no external AI, and its only other egress is the GitHub API, used solely to publish these issues.
 6. Every page shows the deployed commit hash.
 
 ## Layout
@@ -29,7 +29,7 @@ app/
   guard/           guard harness; P0: daily-salted IP hashing
   task/            state machine (P1); P0: in-memory session store
   llm/             OpenAI-compatible client, egress allowlist, input wrapping
-  storage/         age encryption, outbox, ticket index, submit hook
+  storage/         age encryption, outbox, ticket index, submit hook, feedback-issue queue, GitHub issues client
   web/             FastAPI + Jinja2 + HTMX pages; locales/ (UI text), static/ (vendored htmx)
 scripts/           dev_run.sh, throwaway dev key + decrypt helpers
 prompts/           public per-state prompts (P1)
@@ -243,10 +243,15 @@ pheni draft --in ~/pheni-work/decrypted/summary_report.share.md --kind letter --
 (also `--dry-run` and answering N), 1 API failure (one message each for
 401/403, 429, 5xx, timeout / network, refusal), 2 usage or data error.
 
-### `pheni feedback` — member feedback → local agent brief
+### `pheni feedback` — encrypted member feedback → local agent brief
 
-Turns system feedback (kind=feedback) from a `pheni decrypt` folder into a
-local task brief for a coding agent (PROJECT_SPEC §8). Full walkthrough (in
+This command now handles only **encrypted** system feedback (kind=feedback):
+degraded feedback (the static form used when the LLM is unavailable, not
+LLM-anonymised) and feedback stored before 2026-12-16. It turns those records
+from a `pheni decrypt` folder into a local task brief for a coding agent
+(PROJECT_SPEC §8). Confirmed, LLM-anonymised feedback is published as public
+GitHub issues labelled [`member-feedback`](https://github.com/hugoli7633/pheni/issues?q=label%3Amember-feedback)
+instead, so `pheni feedback` never sees them. Full walkthrough (in
 Chinese): [docs/feedback-flow.md](docs/feedback-flow.md).
 
 ```sh
@@ -256,9 +261,10 @@ pheni feedback done ~/pheni-work/decrypted <id> [--yes]     # delete after handl
 ```
 
 The brief (mode 0600, `O_EXCL`, refused inside a git working tree) holds the
-feedback text, the rules the agent must follow and a PR template. **The
-feedback text must never go into the public repo** — issues, PR bodies and
-commits refer to it only as "member feedback". `done` removes the record from
+feedback text, the rules the agent must follow and a PR template. For these
+encrypted records, **the feedback text must never go into the public repo**
+— issues, PR bodies and commits refer to it only as "member feedback".
+`done` removes the record from
 `submissions.jsonl` and the default brief, and prints the `.age` file name to
 delete from Google Drive (from `sources.json`). Exit codes: 0 ok, 1 `done` cancelled, 2 usage/data error.
 

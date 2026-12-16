@@ -15,8 +15,8 @@
 1. 不记录身份：不登录，不存姓名/邮箱。IP 只以内存中的 HMAC 形式存在，使用每日轮换的随机盐值。
 2. 原始对话只存在于进程内存中，并在会话结束、空闲超时、最大存活时间和关停时被清除。
 3. 日志只包含事件类型、耗时和错误码。访问日志（access log）是关闭的。
-4. 只保存经成员确认的脱敏摘要，用公钥做 age 加密（P1）。
-5. 聊天服务不调用任何外部 AI；其唯一的出站流量是所配置的本地 OpenAI 兼容 endpoint。
+4. 只保存经成员确认的脱敏摘要，用公钥做 age 加密（P1）。例外（2026-12-16 所有者决定，见 [PROJECT_SPEC §1](PROJECT_SPEC.md)）：对系统的反馈（kind=feedback）经本地 LLM 脱敏，成员在确认页被告知会公开并确认后，不加密，以明文作为公开 GitHub issue 发布（标签 `member-feedback`），只含确认后的脱敏文本及其语言。
+5. 聊天服务不调用任何外部 AI；其唯一的出站流量是所配置的本地 OpenAI 兼容 endpoint。例外（见 [PROJECT_SPEC §1](PROJECT_SPEC.md)）：作为公开 GitHub issue 发布的系统反馈是公开的，维护者和 coding AI 可能阅读；聊天服务本身仍不调用任何外部 AI，其唯一的另一处出站流量是 GitHub API，只用于发布这些 issue。
 6. 每个页面都显示已部署的 commit hash。
 
 ## 目录结构
@@ -29,7 +29,7 @@ app/
   guard/           guard harness; P0: daily-salted IP hashing
   task/            state machine (P1); P0: in-memory session store
   llm/             OpenAI-compatible client, egress allowlist, input wrapping
-  storage/         age encryption, outbox, ticket index, submit hook
+  storage/         age encryption, outbox, ticket index, submit hook, feedback-issue queue, GitHub issues client
   web/             FastAPI + Jinja2 + HTMX pages; locales/ (UI text), static/ (vendored htmx)
 scripts/           dev_run.sh, throwaway dev key + decrypt helpers
 prompts/           public per-state prompts (P1)
@@ -228,10 +228,13 @@ pheni draft --in ~/pheni-work/decrypted/summary_report.share.md --kind letter --
 的意见书。退出码：0 成功（`--dry-run` 和回答 N 也算），1 API 失败（401/403、
 429、5xx、超时/网络、拒绝各对应一条消息），2 用法或数据错误。
 
-### `pheni feedback` —— 成员反馈 → 本地 agent 任务简报
+### `pheni feedback` —— 加密的成员反馈 → 本地 agent 任务简报
 
-把 `pheni decrypt` 目录中的系统反馈（kind=feedback）变成给编码 agent 的
-本地任务简报（PROJECT_SPEC §8）。完整演练（中文）：
+本命令现在只处理**加密的**系统反馈（kind=feedback）：降级反馈（LLM 不可用时
+使用的静态表单，未经 LLM 脱敏），以及 2026-12-16 之前已加密保存的反馈。它把
+这些记录从 `pheni decrypt` 目录变成本地任务简报，交给编码 agent（PROJECT_SPEC
+§8）。经 LLM 脱敏并确认的反馈则改为发布为带 [`member-feedback`](https://github.com/hugoli7633/pheni/issues?q=label%3Amember-feedback)
+标签的公开 GitHub issue，`pheni feedback` 不会碰到它们。完整演练（中文）：
 [docs/feedback-flow.md](docs/feedback-flow.md)。
 
 ```sh
@@ -241,8 +244,8 @@ pheni feedback done ~/pheni-work/decrypted <id> [--yes]     # delete after handl
 ```
 
 简报（权限 0600，`O_EXCL`，位于 git 工作树内时拒绝）包含反馈文本、agent
-必须遵守的规则和一份 PR 模板。**反馈文本绝不能进入公开仓库**——issue、
-PR 正文和 commit 只以 "member feedback" 指代它。`done` 会把记录从
+必须遵守的规则和一份 PR 模板。对这些加密记录而言，**反馈文本绝不能进入
+公开仓库**——issue、PR 正文和 commit 只以 "member feedback" 指代它。`done` 会把记录从
 `submissions.jsonl` 和默认简报中移除，并打印要从 Google Drive 删除的
 `.age` 文件名（来自 `sources.json`）。退出码：0 成功，1 `done` 被取消，
 2 用法/数据错误。
