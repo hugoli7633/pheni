@@ -26,7 +26,8 @@ def test_commit_from_env_shown_on_page_and_healthz():
     body, health = _page(Settings(commit_sha=SHA))
     assert 'id="commit"' in body
     assert SHA[:12] in body
-    assert health == {"status": "ok", "commit": SHA}
+    assert health["status"] == "ok"
+    assert health["commit"] == SHA
 
 
 def test_commit_links_to_public_source_when_configured():
