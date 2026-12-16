@@ -157,7 +157,8 @@ def test_commit_plain_text_when_unknown(monkeypatch):
     with TestClient(create_app(Settings(), llm=None)) as c:
         body = c.get("/").text
     footer = body.split('<footer class="site-footer">', 1)[1]
-    assert '<span id="commit"><code>unknown</code></span>' in footer
+    assert '<span id="version"><code>v' in footer
+    assert 'id="commit"' not in footer and "unknown" not in footer
     assert "/commit/" not in footer
     assert f'href="{DEFAULT_SOURCE_URL}"' in footer  # the repository link stays
 

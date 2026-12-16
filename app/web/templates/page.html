@@ -23,7 +23,7 @@
 {% include "_main.html" %}
 <footer class="site-footer"{% if show_guide %} inert data-guide-inert{% endif %}>
   <p>{{ t.footer.source_note }}{% if source_url %} <a href="{{ source_url }}" rel="noopener noreferrer">{{ t.footer.source_link }}</a>{% endif %}</p>
-  <p>{{ t.footer.commit }}: <span id="commit">{{ commit_html }}</span></p>
+  <p>{{ t.footer.commit }}: <span id="version">{{ version_html }}</span></p>
 </footer>
 </body>
 </html>
