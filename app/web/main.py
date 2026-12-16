@@ -16,7 +16,7 @@ Routes (no conversation text ever goes into a URL, a cookie or a log):
     POST /ticket    ticket status lookup (no LLM)
     POST /abandon   end the session now and wipe it
     GET  /status    ok / busy / degraded / maintenance + commit hash (no counts)
-    GET  /healthz
+    GET  /healthz   status + commit hash + app version
 
 Every POST (and GET /) passes the Guard hook (:mod:`app.web.guard_hook`;
 ``python -m app`` passes :class:`app.guard.GuardChain`, tests default to
@@ -812,7 +812,7 @@ def create_app(
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
-        return {"status": "ok", "commit": commit}
+        return {"status": "ok", "commit": commit, "version": version}
 
     @app.exception_handler(Exception)
     async def on_error(request: Request, exc: Exception) -> Response:
