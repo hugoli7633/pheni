@@ -1,5 +1,7 @@
 # フェニ酱
 
+中文说明：[README.zh.md](README.zh.md)
+
 Privacy-first intake assistant for a workers' majority representative.
 Members describe an issue anonymously; フェニ酱 helps turn it into an
 anonymised summary that the member confirms before anything is kept.
