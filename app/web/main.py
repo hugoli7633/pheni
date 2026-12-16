@@ -73,7 +73,7 @@ from app.task import (
 )
 from app.task.machine import ROLE_ASSISTANT, ROLE_MEMBER
 from app.task.session_store import InMemorySessionStore
-from app.version import UNKNOWN, resolve_commit_hash, short
+from app.version import UNKNOWN, app_version, resolve_commit_hash, short
 from app.web import announcements
 from app.web.guard_hook import Action, AllowAll, Guard, GuardDecision, GuardHarness
 from app.web.i18n import load_locale, negotiate_lang
@@ -128,6 +128,18 @@ def _commit_html(commit: str, source_url: str | None) -> str:
     return label
 
 
+def _version_label(version: str) -> str:
+    return version if version == UNKNOWN else f"v{version}"
+
+
+def _version_html(version: str, commit: str, source_url: str | None) -> str:
+    """`v0.1.0 (<commit link>)`, or just `v0.1.0` when the commit is unknown."""
+    label = f"<code>{html.escape(_version_label(version))}</code>"
+    if commit == UNKNOWN:
+        return label
+    return f'{label} (<span id="commit">{_commit_html(commit, source_url)}</span>)'
+
+
 class _BadForm(Exception):
     def __init__(self, code: str, status: int = 400) -> None:
         super().__init__(code)
@@ -147,6 +159,7 @@ def create_app(
     """Build the app. Raises StorageConfigError (fail fast) on unsafe storage config."""
     settings = settings or load_settings()
     commit = resolve_commit_hash(settings.commit_sha)
+    version = app_version()
     # Not `session_store or ...`: an empty store is falsy (len 0).
     store = (
         session_store
@@ -186,6 +199,9 @@ def create_app(
     announcements.register(templates.env)
     common: dict[str, Any] = {
         "commit_html": Markup(_commit_html(commit, settings.source_url)),  # noqa: S704 - escaped above
+        "version_html": Markup(  # noqa: S704 - escaped in _version_html
+            _version_html(version, commit, settings.source_url)
+        ),
         "source_url": _public_source(settings.source_url),
         "dev_banner": storage.dev_fake,
         "limits": engine.limits,
@@ -290,6 +306,7 @@ def create_app(
     )
     app.state.settings = settings
     app.state.commit = commit
+    app.state.version = version
     app.state.sessions = store
     app.state.engine = engine
     app.state.storage = storage

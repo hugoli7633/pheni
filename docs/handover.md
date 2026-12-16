@@ -355,6 +355,28 @@ Caddy 只信任本机回环地址并在后面追加，app 只在直接对端是�
   schema 校验；配置走环境变量和 `config/`；不用 macOS 专有 API；降级优先于宕机
   （LLM 不可用时退化为静态表单）。
 
+### 5.1 版本号
+
+版本号只写在 `pyproject.toml` 的 `[project] version` 一处；应用运行时直接读取仓库里的
+这个文件（读取一次后缓存，读不到时显示 `unknown`，不会崩溃），页脚显示为
+`v0.1.0 (<commit 短哈希>)`。
+
+- **内测阶段（0.x）**：每个要部署的 PR 把补丁位加一（`0.1.0` → `0.1.1` → `0.1.2` …），
+  同时跑 `uv lock` 更新 `uv.lock`（CI 用 `uv sync --locked`，锁文件不一致会失败）。
+  不部署的 PR（只改文档等）可以不升版本。
+- **正式版**为 `1.0.0`，之后按语义化版本（不兼容改动升主版本，新功能升次版本，修复升补丁位）。
+- **打 tag 和发 release**：由维护者在 PR 合并后的合并提交上打 tag `vX.Y.Z`（与
+  `pyproject.toml` 的版本一致），并在 GitHub 上发 release，例如：
+
+  ```sh
+  git switch main && git pull --ff-only
+  git tag -a v0.1.0 -m "v0.1.0" <合并提交>
+  git push origin v0.1.0
+  gh release create v0.1.0 --verify-tag --generate-notes
+  ```
+
+- agent 不打 tag、不发 release。
+
 ---
 
 ## 6. 出问题时
