@@ -41,6 +41,7 @@ PHENI_LLM_MAX_RETRIES=2
 UV_CACHE_DIR=$HOME/.local/cache/uv      # optional: keep uv's cache under ~/.local
 PHENI_COMMIT_SHA=                       # = git rev-parse HEAD of the deploy
 PHENI_RCLONE_REMOTE=gdrive:pheni-outbox # optional; this is the default
+PHENI_GITHUB_ISSUE_TOKEN=               # feedback -> public issue; fine-grained PAT, see docs/handover.md 4.10
 EOF
 chmod 600 ~/.config/pheni/pheni.env
 

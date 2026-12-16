@@ -30,6 +30,10 @@
    聊天服务本身不调用任何外部 AI。
 6. **可核实。**代码、提示词、规则全部公开在 GitHub。页面上显示当前部署的 commit hash。
 
+**例外（2026-12-16 所有者决定）**：「对本系统的反馈」经本地 LLM 脱敏、社员在确认页
+被明确告知「不加密、会公开」并确认后，作为公开 GitHub issue 发布（见 4.10 和
+`docs/feedback-flow.md`）。降级反馈和所有意见仍然 age 加密。
+
 ---
 
 ## 2. 交接清单（上任 → 你）
@@ -64,6 +68,9 @@ eval "$(uv run python scripts/dev_keygen.py)"
 仓库：`hugoli7633/pheni`。你需要被加为 collaborator（至少能审核和合并 PR，
 最好有 push 权限）。CI 在 PR 上跑隐私测试和单元测试；发布门槛是
 `PHENI_PRIVACY_STRICT=1 uv run pytest tests/privacy` 全绿。
+
+交接时还要换掉反馈 issue 用的 token（4.10）：上任的 token 作废，你用自己的账号
+（或仓库所有者的账号）重新创建。
 
 ### 2.3 Mac mini 和 Tailscale 账号
 
@@ -338,6 +345,66 @@ Caddy 只信任本机回环地址并在后面追加，app 只在直接对端是�
 `--tcp` 模式）不做按 IP 的限制，只记事件 `guard.ip_unknown`。可信代理列表可用
 `PHENI_TRUSTED_PROXIES`（逗号分隔的 IP/CIDR）修改，默认 `127.0.0.0/8,::1/128`。
 细节和已验证 / 未验证的部分见 `deploy/macos/funnel.md`。
+
+### 4.10 系统反馈 → GitHub issue（token 和标签）
+
+经 LLM 脱敏并由社员确认的系统反馈，由应用定时作为公开 issue 发到 `hugoli7633/pheni`
+（流程见 `docs/feedback-flow.md`）。部署这个功能，所有者要做三件事。没做之前什么也不会丢：
+反馈留在 `$PHENI_DATA_DIR/feedback-issues/`（只有文本和语言，0600），日志里每轮有一条
+`event=feedback_issue.held error_code=GITHUB_NO_TOKEN`。
+
+**1. 创建 fine-grained personal access token**（GitHub → Settings → Developer settings →
+Personal access tokens → Fine-grained tokens → *Generate new token*）：
+
+| 项目 | 填什么 |
+|---|---|
+| Token name | `pheni-feedback-issues`（随意） |
+| Resource owner | `hugoli7633` |
+| Expiration | 建议 90 天（最长不超过 1 年）；在日历里记下到期日，到期前换新 |
+| Repository access | **Only select repositories** → 只选 `hugoli7633/pheni` |
+| Repository permissions | **Issues: Read and write**（Metadata: Read-only 会自动加上） |
+| 其它权限 | 全部 No access（不要给 Contents、Pull requests、Actions、Administration 等） |
+
+不要用 classic token（权限是整个账号范围的）。token 只出现一次，直接复制到下一步，
+不要贴进 issue、聊天、PR 或任何文件里（除了下面的 env 文件）。
+
+**2. 放进 Mac mini 的 env 文件并重启应用**：
+
+```sh
+# 用编辑器打开（不要用 echo，免得进 shell history）：
+${EDITOR:-nano} ~/.config/pheni/pheni.env
+#   加一行：
+#   PHENI_GITHUB_ISSUE_TOKEN=github_pat_...
+#   可选：
+#   PHENI_FEEDBACK_ISSUE_DAILY_CAP=10        # 每个 JST 日最多开几个 issue，多的排到第二天
+#   PHENI_FEEDBACK_ISSUE_INTERVAL_S=3600     # 每隔多久发布一次队列（秒）
+#   PHENI_FEEDBACK_ISSUE_REPO=hugoli7633/pheni
+chmod 600 ~/.config/pheni/pheni.env         # run-app.sh 拒绝组/其他用户可读的 env 文件
+launchctl kickstart -k gui/$(id -u)/com.pheni.app
+```
+
+启动时会立刻跑一轮发布。确认：`grep feedback_issue $PHENI_DATA_DIR/logs/app.log | tail`
+应出现 `event=feedback_issue.published`（队列为空时没有输出），而不是
+`GITHUB_NO_TOKEN` / `GITHUB_BAD_TOKEN`（token 格式不对，例如多了空格或换行）/
+`GITHUB_HTTP_401`（token 无效或过期）/ `GITHUB_HTTP_403` 或 `404`（权限或仓库没选对）/
+`GITHUB_HTTP_422`（标签不存在等）。token 永远不会出现在日志或错误信息里。
+
+**3. 创建标签 `member-feedback`**（只需一次；没有它 issue 会创建失败并留在队列里）：
+
+```sh
+gh label create member-feedback --repo hugoli7633/pheni \
+  --color 5319e7 --description "Anonymised member feedback posted by the pheni server"
+```
+
+或在仓库网页 Issues → Labels → *New label*。
+
+**换 token / 撤销**：在 GitHub 上 *Regenerate* 或删除旧 token，改 env 文件里的值，
+`launchctl kickstart -k gui/$(id -u)/com.pheni.app`。怀疑泄露时先在 GitHub 上删掉 token
+（这个 token 只能在本仓库读写 issue，泄露的后果限于此）。
+
+**重试方式**：没有单独的 LaunchAgent。应用进程内的后台任务在启动时和之后每
+`PHENI_FEEDBACK_ISSUE_INTERVAL_S` 秒发布一次队列；失败的条目留着等下一轮。
+每日上限的计数在内存里，重启后当天从 0 重新计。
 
 ---
 

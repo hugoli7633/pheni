@@ -6,6 +6,7 @@
 <p>{{ t.describe.intro_opinion }}</p>
 {% endif %}
 <p class="hint">{{ t.describe.caution }}</p>
+{% if reply and reply.public_feedback %}<p class="hint public-feedback-hint"><strong>{{ t.describe.public_feedback }}</strong></p>{% endif %}
 <form method="post" action="/message" hx-post="/message" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button, find textarea">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
   <label for="text">{{ t.describe.label }}</label>
