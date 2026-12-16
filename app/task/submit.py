@@ -37,6 +37,22 @@ class SubmitHook(Protocol):
         ...
 
 
+class FeedbackSink(Protocol):
+    """Where confirmed, LLM-anonymised system feedback goes when it is to be
+    published (a public GitHub issue, app.storage.feedback_issues). Gets only
+    the text and its language; no ticket is issued."""
+
+    async def enqueue(self, text: str, lang: str) -> None:
+        """Queue it for publishing. Raise only if it could not be kept."""
+        ...
+
+
+def is_public_feedback(kind: SubmissionKind, degraded: bool) -> bool:
+    """Feedback anonymised by the LLM is published; member-written (degraded)
+    feedback keeps the encrypted path, since nothing anonymised it."""
+    return kind == SubmissionKind.FEEDBACK and not degraded
+
+
 class TicketStatusLookup(Protocol):
     async def status(self, ticket_id: str) -> str | None:
         """Status code for a ticket id, or None if unknown. No LLM involved."""

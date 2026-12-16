@@ -50,6 +50,32 @@ class LLMSettings:
     allow_remote: bool = False
 
 
+# Member feedback about the system (kind=feedback) is published as a public
+# GitHub issue in this repository (owner decision 2026-12-16). Overridable
+# with PHENI_FEEDBACK_ISSUE_REPO (a fork).
+DEFAULT_FEEDBACK_ISSUE_REPO = "hugoli7633/pheni"
+FEEDBACK_ISSUE_LABEL = "member-feedback"
+
+
+@dataclass(frozen=True)
+class FeedbackIssueSettings:
+    """Publishing confirmed, anonymised system feedback as GitHub issues.
+
+    ``token`` is a fine-grained PAT for this one repository with Issues
+    read/write (PHENI_GITHUB_ISSUE_TOKEN). It is never logged or shown;
+    empty means: keep feedback queued locally until a token is configured.
+    """
+
+    token: str = field(default="", repr=False)
+    repo: str = DEFAULT_FEEDBACK_ISSUE_REPO
+    # Issues created per JST day at most; the rest waits in the queue.
+    daily_cap: int = 10
+    # How often the background task tries to publish the queue. Publishing
+    # in batches (not right after the member confirms) also keeps the
+    # issue's creation time from pointing at the moment of the visit.
+    interval_s: float = 3600.0
+
+
 @dataclass(frozen=True)
 class StorageSettings:
     """Where confirmed, encrypted summaries and the ticket index live.
@@ -62,6 +88,7 @@ class StorageSettings:
     # Dev only: keep submissions in an in-memory fake instead of encrypting to
     # disk. The UI shows a DEV banner while this is on.
     dev_fake: bool = False
+    feedback_issues: FeedbackIssueSettings = field(default_factory=FeedbackIssueSettings)
 
 
 @dataclass(frozen=True)
@@ -103,6 +130,23 @@ def _lang(env: Mapping[str, str]) -> str:
     return lang
 
 
+def _feedback_issues(env: Mapping[str, str]) -> FeedbackIssueSettings:
+    defaults = FeedbackIssueSettings()
+    daily_cap = _int(env, "PHENI_FEEDBACK_ISSUE_DAILY_CAP", defaults.daily_cap)
+    interval_s = _float(env, "PHENI_FEEDBACK_ISSUE_INTERVAL_S", defaults.interval_s)
+    if daily_cap < 0:
+        raise ValueError("PHENI_FEEDBACK_ISSUE_DAILY_CAP must be >= 0")
+    if not interval_s > 0:
+        raise ValueError("PHENI_FEEDBACK_ISSUE_INTERVAL_S must be > 0")
+    return FeedbackIssueSettings(
+        # Validated (and never echoed) by app.storage.feedback_issues.
+        token=env.get("PHENI_GITHUB_ISSUE_TOKEN", "").strip(),
+        repo=_get(env, "PHENI_FEEDBACK_ISSUE_REPO", defaults.repo),
+        daily_cap=daily_cap,
+        interval_s=interval_s,
+    )
+
+
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     env = os.environ if env is None else env
     defaults = LLMSettings()
@@ -126,6 +170,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         storage=StorageSettings(
             data_dir=Path(_get(env, "PHENI_DATA_DIR", "data")),
             dev_fake=_bool(env, "PHENI_DEV_FAKE_STORAGE", False),
+            feedback_issues=_feedback_issues(env),
         ),
         web=WebSettings(cookie_secure=_bool(env, "PHENI_COOKIE_SECURE", True)),
     )

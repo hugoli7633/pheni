@@ -34,6 +34,7 @@ from app.task.machine import (
 from app.task.prompts import PromptLoader
 from app.task.session_store import InMemorySessionStore, SessionNotFound
 from app.task.submit import (
+    FeedbackSink,
     InMemorySubmitHook,
     Submission,
     SubmissionKind,
@@ -50,6 +51,7 @@ def build_engine(
     submit_hook: SubmitHook,
     status_lookup: TicketStatusLookup | None = None,
     limits: TaskLimits | None = None,
+    feedback_sink: FeedbackSink | None = None,
 ) -> TaskEngine:
     """Engine for every supported language; ``settings.lang`` is the default."""
     return TaskEngine(
@@ -60,6 +62,7 @@ def build_engine(
         submit_hook=submit_hook,
         status_lookup=status_lookup,
         limits=limits,
+        feedback_sink=feedback_sink,
     )
 
 
@@ -71,6 +74,7 @@ __all__ = [
     "ConfirmDecision",
     "ErrorCode",
     "Event",
+    "FeedbackSink",
     "Flow",
     "InMemorySessionStore",
     "InMemorySubmitHook",

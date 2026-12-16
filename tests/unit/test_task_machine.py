@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from app.config import LLMSettings, Settings
 from app.llm import LLMClient, LLMErrorCode, LLMResult
 from app.llm.messages import DATA_NOTICE
+from app.storage.feedback_issues import InMemoryFeedbackSink
 from app.task import (
     Abandon,
     ChooseEntry,
@@ -433,6 +434,83 @@ def test_feedback_flow_skips_clarify_and_categorize():
     [sub] = hook.submissions
     assert sub.kind == SubmissionKind.FEEDBACK and sub.category is None
     assert done.ticket_id and len(store) == 0
+
+
+def _with_sink(llm: FakeLLM | None) -> tuple[TaskEngine, InMemorySubmitHook, InMemoryFeedbackSink]:
+    hook = InMemorySubmitHook()
+    sink = InMemoryFeedbackSink()
+    engine = TaskEngine(
+        InMemorySessionStore(),
+        llm=llm,
+        prompts=PromptLoader(),
+        categories=load_categories(),
+        submit_hook=hook,
+        status_lookup=hook,
+        feedback_sink=sink,
+    )
+    return engine, hook, sink
+
+
+def test_feedback_with_sink_is_queued_for_publishing_without_ticket():
+    llm = FakeLLM(anonymize=[{"summary": "画面が使いにくい。"}])
+    engine, hook, sink = _with_sink(llm)
+
+    async def go():
+        sid, _ = engine.start()
+        r0 = await engine.handle(sid, ChooseEntry("feedback"))
+        r = await engine.handle(sid, MemberMessage(RAW))
+        done = await engine.handle(sid, ConfirmDecision("confirm"))
+        return r0, r, done
+
+    r0, r, done = run(go())
+    assert r0.public_feedback and r.public_feedback and r.view == View.CONFIRM_SUMMARY
+    assert done.view == View.FEEDBACK_SENT and done.ticket_id is None and done.ended
+    assert sink.items == [("画面が使いにくい。", "ja")]
+    assert hook.submissions == [] and hook.tickets == {}
+
+
+def test_feedback_sink_failure_lets_the_member_retry():
+    llm = FakeLLM(anonymize=[{"summary": "画面が使いにくい。"}])
+    engine, hook, sink = _with_sink(llm)
+    sink.fail_next = 1
+
+    async def go():
+        sid, _ = engine.start()
+        await engine.handle(sid, ChooseEntry("feedback"))
+        await engine.handle(sid, MemberMessage(RAW))
+        failed = await engine.handle(sid, ConfirmDecision("confirm"))
+        done = await engine.handle(sid, ConfirmDecision("confirm"))
+        return failed, done
+
+    failed, done = run(go())
+    assert failed.error == ErrorCode.SUBMIT_FAILED and failed.view == View.CONFIRM_SUMMARY
+    assert done.view == View.FEEDBACK_SENT and len(sink.items) == 1
+
+
+def test_degraded_feedback_and_opinions_never_reach_the_sink():
+    engine, hook, sink = _with_sink(FakeLLM())  # every LLM call fails
+
+    async def go():
+        sid, _ = engine.start()
+        await engine.handle(sid, ChooseEntry("feedback"))
+        r = await engine.handle(sid, MemberMessage(RAW))
+        assert r.view == View.STATIC_FORM and not r.public_feedback
+        r = await engine.handle(sid, StaticFormInput(summary="自分で書いた要約"))
+        assert r.view == View.CONFIRM_SUMMARY and not r.public_feedback
+        fb = await engine.handle(sid, ConfirmDecision("confirm"))
+        sid, _ = engine.start()
+        await engine.handle(sid, ChooseEntry("opinion"))
+        r = await engine.handle(sid, MemberMessage(RAW))
+        assert not r.public_feedback
+        await engine.handle(sid, StaticFormInput(summary="意見の要約", category="hours"))
+        op = await engine.handle(sid, ConfirmDecision("confirm"))
+        return fb, op
+
+    fb, op = run(go())
+    assert fb.view == View.TICKET_ISSUED and op.view == View.TICKET_ISSUED
+    assert sink.items == []
+    assert [s.kind for s in hook.submissions] == [SubmissionKind.FEEDBACK, SubmissionKind.OPINION]
+    assert hook.submissions[0].degraded
 
 
 def test_status_lookup_known_and_unknown_ticket_then_end():

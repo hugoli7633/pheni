@@ -374,21 +374,50 @@ def test_degraded_static_form(browser_factory, identity, tmp_path, logs, llm):
 
 
 def test_feedback_flow(browser_factory, identity, tmp_path, logs):
+    """Feedback (LLM-anonymised, confirmed) is queued for a public GitHub
+    issue: only {lang, text} on disk, no ticket, no ciphertext."""
     llm = FakeLLM(anonymize=[{"summary": FB_SUMMARY}])
     b = browser_factory(llm)
     r = start(b, "feedback")
     assert 'data-view="describe"' in r.text and "このシステムについて" in r.text
+    assert "GitHub で公開されます" in r.text
     r = b.post("/message", {"text": FEEDBACK_RAW})
     assert 'data-view="confirm_summary"' in r.text and FB_SUMMARY in r.text
+    # The public notice comes before the submit button.
+    assert r.text.index('id="public-notice"') < r.text.index('value="confirm"')
+    assert "暗号化されません" in r.text
     assert llm.names() == ["anonymize"]
     r = b.post("/confirm", {"action": "confirm"})
+    assert 'data-view="feedback_sent"' in r.text
     assert "フィードバックを受け付けました" in r.text
+    assert TICKET_RE.search(r.text) is None
+    assert outbox_files(tmp_path) == []
+    [item] = sorted((tmp_path / "data" / "feedback-issues").glob("*.json"))
+    assert json.loads(item.read_text(encoding="utf-8")) == {"lang": "ja", "text": FB_SUMMARY}
+    assert item.stat().st_mode & 0o777 == 0o600
+    assert MARKER.encode() not in all_disk_bytes(tmp_path)
+    assert_clean_logs(logs.getvalue())
+    assert "event=feedback_issue.queued" in logs.getvalue()
+
+
+def test_degraded_feedback_stays_encrypted(browser_factory, identity, tmp_path):
+    """Member-written feedback (static form, no LLM anonymisation) is not
+    published: it keeps the encrypted path with a ticket."""
+    llm = FakeLLM()  # every call fails -> static form
+    b = browser_factory(llm)
+    start(b, "feedback")
+    r = b.post("/message", {"text": FEEDBACK_RAW})
+    assert 'data-view="static_form"' in r.text
+    r = b.post("/form", {"summary": FB_SUMMARY})
+    assert 'data-view="confirm_summary"' in r.text
+    assert 'id="public-notice"' not in r.text
+    r = b.post("/confirm", {"action": "confirm"})
     ticket = ticket_of(r.text)
     payload = decrypt(outbox_files(tmp_path)[0], identity)
-    assert payload["kind"] == "feedback" and payload["category"] is None
-    assert payload["summary"] == FB_SUMMARY and payload["ticket"] == ticket
+    assert payload["kind"] == "feedback" and payload["degraded"] is True
+    assert payload["ticket"] == ticket
+    assert list((tmp_path / "data" / "feedback-issues").glob("*.json")) == []
     assert_no_member_text_on_disk(tmp_path)
-    assert_clean_logs(logs.getvalue(), ticket)
 
 
 def test_input_errors_are_shown_and_logged_as_codes_only(browser_factory, identity, logs):

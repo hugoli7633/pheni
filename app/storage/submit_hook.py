@@ -22,9 +22,20 @@ from pathlib import Path
 
 from app.config import StorageSettings
 from app.storage.crypto import ENV_RECIPIENTS, RecipientConfigError, encrypt, load_recipients
+from app.storage.feedback_issues import (
+    FeedbackIssuePublisher,
+    InMemoryFeedbackSink,
+    build_publisher,
+)
 from app.storage.queue import EncryptedOutbox
 from app.storage.tickets import TICKET_ALPHABET, TICKET_LENGTH, TicketIndex, new_ticket_id
-from app.task.submit import InMemorySubmitHook, Submission, SubmitHook, TicketStatusLookup
+from app.task.submit import (
+    FeedbackSink,
+    InMemorySubmitHook,
+    Submission,
+    SubmitHook,
+    TicketStatusLookup,
+)
 
 # Bump when the JSON layout changes; the offline CLI dispatches on it.
 # 1: initial layout. 2: adds "lang" (conversation language, "ja" / "zh").
@@ -138,6 +149,9 @@ class StorageBackend:
     status_lookup: TicketStatusLookup
     dev_fake: bool
     close: Callable[[], None] = field(default=lambda: None, repr=False)
+    # Confirmed, LLM-anonymised system feedback -> public GitHub issue
+    # (app.storage.feedback_issues). None: feedback is encrypted like opinions.
+    feedback_sink: FeedbackSink | None = None
 
 
 class DevMemoryStorage(InMemorySubmitHook):
@@ -163,7 +177,12 @@ class DevMemoryStorage(InMemorySubmitHook):
 
 def fake_storage() -> StorageBackend:
     fake = DevMemoryStorage()
-    return StorageBackend(submit_hook=fake, status_lookup=fake, dev_fake=True)
+    return StorageBackend(
+        submit_hook=fake,
+        status_lookup=fake,
+        dev_fake=True,
+        feedback_sink=InMemoryFeedbackSink(),
+    )
 
 
 def _validated_recipients() -> list[str]:
@@ -201,11 +220,15 @@ def build_storage(settings: StorageSettings | None) -> StorageBackend:
         data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         outbox = EncryptedOutbox(data_dir / OUTBOX_DIRNAME)
         index = TicketIndex(data_dir / TICKET_DB_NAME)
+        publisher: FeedbackIssuePublisher = build_publisher(data_dir, settings.feedback_issues)
     except Exception as e:
+        # build_publisher validates the token before using it and never puts
+        # it in an exception, so {e} cannot carry it.
         raise StorageConfigError(f"cannot open data dir (PHENI_DATA_DIR): {e}") from e
     return StorageBackend(
         submit_hook=AgeSubmitHook(recipients, outbox, index),
         status_lookup=TicketIndexStatusLookup(index),
         dev_fake=False,
         close=index.close,
+        feedback_sink=publisher,
     )

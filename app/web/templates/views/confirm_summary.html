@@ -1,5 +1,5 @@
 <h1>{{ t.confirm.heading }}</h1>
-<p>{{ t.confirm.intro }}</p>
+<p>{{ t.confirm.intro_public_feedback if reply.public_feedback else t.confirm.intro }}</p>
 {% set category_label %}{% for c in categories %}{% if c.id == reply.category %}{{ c.label }}{% endif %}{% endfor %}{% endset %}
 {% if reply.maternity_summary %}
 {# Pregnancy / maternity choice (app/task/maternity.py). Both texts are shown in
@@ -37,9 +37,19 @@
   {% endif %}
 </dl>
 {% if reply.degraded %}<p class="hint">{{ t.confirm.degraded_note }}</p>{% endif %}
+{% if reply.public_feedback %}
+{# Feedback about the system is published as a public GitHub issue (owner
+   decision 2026-12-16). This notice must stay before the submit button. #}
+<section class="public-notice" id="public-notice" aria-labelledby="public-notice-h">
+  <h2 id="public-notice-h">{{ t.confirm.public_heading }}</h2>
+  <ul>
+  {% for p in t.confirm.public_notice %}<li>{{ p }}</li>{% endfor %}
+  </ul>
+</section>
+{% endif %}
 <form method="post" action="/confirm" hx-post="/confirm" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
-  <button type="submit" name="action" value="confirm" class="primary" data-autofocus>{{ t.confirm.confirm }}</button>
+  <button type="submit" name="action" value="confirm" class="primary"{% if reply.public_feedback %} aria-describedby="public-notice"{% endif %} data-autofocus>{{ t.confirm.confirm_public if reply.public_feedback else t.confirm.confirm }}</button>
   {% include "_busy.html" %}
 </form>
 {% endif %}

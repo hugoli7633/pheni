@@ -1,0 +1,8 @@
+{# Feedback queued for a public GitHub issue (app/storage/feedback_issues.py).
+   No ticket. The same page whether it is published now or waits in the queue
+   (no token yet, GitHub down, daily cap): nothing alarming for the member. #}
+<h1 data-autofocus tabindex="-1">{{ t.feedback_sent.heading }}</h1>
+<p>{{ t.feedback_sent.body }}</p>
+<p class="hint">{{ t.feedback_sent.no_ticket }}</p>
+{% if feedback_issues_url %}<p><a href="{{ feedback_issues_url }}" rel="noopener noreferrer">{{ t.feedback_sent.issues_link }}</a></p>{% endif %}
+<p><a class="button" href="/">{{ t.feedback_sent.home }}</a></p>

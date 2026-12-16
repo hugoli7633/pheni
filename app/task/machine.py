@@ -56,7 +56,14 @@ from app.task.prompts import PromptLoader
 from app.task.repeat import avoid_verbatim_repeat
 from app.task.schemas import MAX_SUMMARY_CHARS
 from app.task.session_store import InMemorySessionStore, SessionNotFound
-from app.task.submit import Submission, SubmissionKind, SubmitHook, TicketStatusLookup
+from app.task.submit import (
+    FeedbackSink,
+    Submission,
+    SubmissionKind,
+    SubmitHook,
+    TicketStatusLookup,
+    is_public_feedback,
+)
 
 logger = logging.getLogger("app.task")
 
@@ -96,6 +103,7 @@ class View(StrEnum):
     ASK_TICKET = "ask_ticket"  # ticket id input
     STATUS_RESULT = "status_result"  # show Reply.ticket_status (None = unknown ticket)
     TICKET_ISSUED = "ticket_issued"  # show Reply.ticket_id: "save it, it cannot be recovered"
+    FEEDBACK_SENT = "feedback_sent"  # public feedback queued for a GitHub issue; no ticket
     ENDED = "ended"  # abandoned / finished; session memory is gone
 
 
@@ -186,6 +194,10 @@ class Reply:
     # CLARIFY only: the model judged the member's last message unrelated;
     # the page shows a fixed "not answered here" notice above the question.
     off_topic: bool = False
+    # FEEDBACK / CONFIRM: this feedback will be published as a public GitHub
+    # issue (LLM-anonymised, not degraded), not encrypted; the page must say
+    # so before the member submits.
+    public_feedback: bool = False
 
 
 # ---------------------------------------------------------------- state
@@ -249,8 +261,11 @@ class TaskEngine:
         submit_hook: SubmitHook,
         status_lookup: TicketStatusLookup | None = None,
         limits: TaskLimits | None = None,
+        feedback_sink: FeedbackSink | None = None,
     ) -> None:
         self._store = store
+        # None: all feedback takes the encrypted submit hook (ticket issued).
+        self._feedback_sink = feedback_sink
         if isinstance(categories, Categories):
             categories = {prompts.lang: categories}
         self._categories: dict[str, Categories] = dict(categories)
@@ -363,9 +378,18 @@ class TaskEngine:
                 else None
             ),
             "error": error,
+            "public_feedback": self._goes_public(st)
+            and st.state in (State.FEEDBACK, State.ANONYMIZE, State.CONFIRM),
         }
         base.update(kw)
         return Reply(**base)  # type: ignore[arg-type]
+
+    def _goes_public(self, st: TaskState) -> bool:
+        return (
+            self._feedback_sink is not None
+            and st.flow == Flow.FEEDBACK
+            and is_public_feedback(SubmissionKind.FEEDBACK, st.degraded)
+        )
 
     def _finish(self, sid: str, st: TaskState) -> Reply:
         self._move(st, State.END)
@@ -595,7 +619,12 @@ class TaskEngine:
             lang=st.lang,
         )
         try:
-            ticket = await self._submit_hook.submit(submission)
+            if self._feedback_sink is not None and self._goes_public(st):
+                # Only the confirmed text and its language leave the session.
+                await self._feedback_sink.enqueue(submission.summary, submission.lang)
+                ticket = None
+            else:
+                ticket = await self._submit_hook.submit(submission)
         except Exception as e:  # noqa: BLE001 - storage failure must not crash the session
             log_event(
                 logger, "task.submit_failed", error_code=type(e).__name__, level=logging.WARNING
@@ -606,6 +635,10 @@ class TaskEngine:
         log_event(logger, "task.submitted")
         flow = st.flow
         self._move(st, State.END)
+        if ticket is None:
+            return Reply(
+                state=State.END, view=View.FEEDBACK_SENT, flow=flow, lang=st.lang, ended=True
+            )
         return Reply(
             state=State.END,
             view=View.TICKET_ISSUED,

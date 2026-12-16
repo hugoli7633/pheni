@@ -53,6 +53,7 @@ from starlette.datastructures import FormData
 from app.config import Settings, load_settings
 from app.llm.client import LLMClient
 from app.logs import log_event
+from app.storage.feedback_issues import issue_list_url
 from app.storage.submit_hook import StorageBackend, build_storage
 from app.task import (
     Abandon,
@@ -140,6 +141,17 @@ def _version_html(version: str, commit: str, source_url: str | None) -> str:
     return f'{label} (<span id="commit">{_commit_html(commit, source_url)}</span>)'
 
 
+def _feedback_issues_url(settings: Settings) -> str | None:
+    """Public list of published member feedback, or None (no link)."""
+    if settings.storage is not None:
+        return issue_list_url(settings.storage.feedback_issues.repo)
+    source = _public_source(settings.source_url)
+    prefix = "https://github.com/"
+    if source and source.startswith(prefix):
+        return issue_list_url(source[len(prefix) :])
+    return None
+
+
 class _BadForm(Exception):
     def __init__(self, code: str, status: int = 400) -> None:
         super().__init__(code)
@@ -186,6 +198,7 @@ def create_app(
         submit_hook=storage.submit_hook,
         status_lookup=storage.status_lookup,
         limits=TaskLimits(max_input_chars=max_chars) if isinstance(max_chars, int) else None,
+        feedback_sink=storage.feedback_sink,
     )
     csrf = csrf or CsrfProtector()
     secure = settings.web.cookie_secure
@@ -203,6 +216,8 @@ def create_app(
             _version_html(version, commit, settings.source_url)
         ),
         "source_url": _public_source(settings.source_url),
+        # Where published member feedback can be read (feedback_sent page).
+        "feedback_issues_url": _feedback_issues_url(settings),
         "dev_banner": storage.dev_fake,
         "limits": engine.limits,
         "lang_choices": lang_choices,
@@ -283,15 +298,25 @@ def create_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        task = asyncio.create_task(_sweeper())
+        tasks = [asyncio.create_task(_sweeper())]
+        # Feedback -> GitHub issue: publish / retry the local queue in the
+        # background (app.storage.feedback_issues).
+        publish_loop = getattr(storage.feedback_sink, "run", None)
+        if callable(publish_loop):
+            tasks.append(asyncio.create_task(publish_loop()))
         log_event(logger, "app.started")
         try:
             yield
         finally:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
             store.wipe_all()
+            close_sink = getattr(storage.feedback_sink, "aclose", None)
+            if callable(close_sink):
+                await close_sink()
             if owned_llm is not None:
                 await owned_llm.aclose()
             storage.close()
