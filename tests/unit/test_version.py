@@ -136,3 +136,20 @@ def test_footer_shows_unknown_version_without_crashing(monkeypatch):
     footer = _footer(Settings(commit_sha=SHA), "ja")
     assert '<span id="version"><code>unknown</code> (<span id="commit">' in footer
     assert "vunknown" not in footer
+
+
+# ------------------------------------------------------------ /healthz
+
+
+def test_healthz_carries_version_from_pyproject():
+    with TestClient(create_app(Settings(commit_sha=SHA), llm=None)) as c:
+        health = c.get("/healthz").json()
+    assert health["version"] == _pyproject_version() == app_version()
+    assert health["status"] == "ok" and health["commit"] == SHA
+
+
+def test_healthz_version_unknown_when_unreadable(monkeypatch):
+    monkeypatch.setattr("app.web.main.app_version", lambda: UNKNOWN)
+    with TestClient(create_app(Settings(commit_sha=SHA), llm=None)) as c:
+        health = c.get("/healthz").json()
+    assert health == {"status": "ok", "commit": SHA, "version": UNKNOWN}
