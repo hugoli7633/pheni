@@ -2,7 +2,7 @@
 
 本文为 [README.md](README.md) 的中文译本，如有出入以英文版为准。
 
-面向劳动者多数代表的隐私优先受理助手。
+面向劳动者过半数代表的隐私优先受理助手。
 成员匿名描述问题；フェニ酱 帮助将其整理成一份脱敏摘要，
 经成员确认后才会保存。
 
@@ -67,8 +67,8 @@ python -m app
 ## 完整的本地流程（开发）
 
 下面的所有内容都只在你自己的机器上进行。这里的 age 密钥是**一次性
-测试密钥**；代表本人的真实密钥对离线生成，服务器上只会配置其公钥
-一半。
+测试密钥**；代表本人的真实密钥对离线生成，服务器上只会配置其中
+的公钥。
 
 1. 启动一个本地的 OpenAI 兼容模型服务器，例如 Ollama
    （`ollama serve`、`ollama pull qwen2.5:7b-instruct`），并在 `.env` 中让
@@ -169,7 +169,7 @@ schema 校验失败（版本 1 和 2）的文件只按文件名报告、计数�
 读取 `pheni decrypt` 生成的 `submissions.jsonl`，请求**本地** LLM（与聊天
 服务相同的 `PHENI_LLM_BASE_URL` / `PHENI_LLM_MODEL` / `PHENI_LLM_API_KEY`
 配置和出站白名单——绝不调用托管 AI）按类别把近似重复的意见合并成主题。
-每次调用至多 20 条摘要一批；返回的工单 id 会与输入校验，计数据其重新
+每次调用至多 20 条摘要一批；返回的工单 id 会与输入校验，计数据此重新
 计算。如果 LLM 不可用或返回非法 JSON，报告会优雅降级：该类别照常列出
 但不含主题，并标记 `(LLM unavailable: themes not generated)`。降级（成员
 手写、未经 LLM 脱敏）的提交会在报告中标出，供你优先审阅。
@@ -284,7 +284,7 @@ pheni publish --month 2026-05 --topics ./topics.yaml --commit abc1234
 专题（一个小 YAML：`{title_ja, title_zh, status, note_ja, note_zh}`；
 文件格式错误时退出码 2 并指出出错的字段，绝不崩溃）、已部署的 commit
 hash（仅在提供 `--commit` 时显示，否则省略），以及关于数据处理的固定
-页脚。索引只按日期存储 `updated_at`，因此当某工单 creation 月份无从
+页脚。索引只按日期存储 `updated_at`，因此当某工单的创建月份无从
 得知时，报告会说明这一点，并只显示当前总计。
 
 `--out` 默认为 `publish-YYYY-MM.md`，以 0600 权限和 `O_EXCL` 写入（绝不
