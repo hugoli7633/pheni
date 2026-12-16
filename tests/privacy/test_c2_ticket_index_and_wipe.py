@@ -28,6 +28,7 @@ from ._flows import (
     JA_RAW1,
     JA_RAW2,
     NEEDLES,
+    PUBLIC_FEEDBACK,
     Browser,
     FakeClock,
     FakeLLM,
@@ -72,8 +73,11 @@ def test_ticket_index_has_no_content_columns(tmp_path, identity):
         tickets.append(opinion_flow_ja(b))
         tickets.append(opinion_flow_zh(b))
         # Changed 2026-12-16 (owner decision): feedback is published as a
-        # public GitHub issue and gets no ticket, so it adds no index row.
-        feedback_flow(b, "zh")
+        # public GitHub issue and gets no ticket, so it adds no index row
+        # (until PR #45 it still gets one).
+        fb_ticket = feedback_flow(b, "zh")
+        if fb_ticket is not None:
+            tickets.append(fb_ticket)
         for t in tickets:
             status_lookup(b, t)
             assert "受付済み" in b.last
@@ -112,7 +116,8 @@ def test_ticket_index_has_no_content_columns(tmp_path, identity):
         assert status in VALID_STATUSES
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", updated_at), f"not date-only: {updated_at!r}"
         date.fromisoformat(updated_at)
-    assert sorted(r[1] for r in rows) == sorted(["discussing", "received", "received"])
+    assert sorted(r[1] for r in rows) == sorted(["discussing"] + ["received"] * (len(tickets) - 1))
+    assert len(tickets) == (3 if PUBLIC_FEEDBACK else 4)
 
     # Raw bytes of the database (and any journal next to it): no ticket id in
     # any typed form, no conversation content.
@@ -130,9 +135,14 @@ def test_ticket_index_has_no_content_columns(tmp_path, identity):
         assert (
             p == db
             or (p.parent == data_dir / "outbox" and p.suffix == ".age")
-            or (p.parent == data_dir / FEEDBACK_QUEUE_DIR and p.suffix == ".json")
+            or (
+                PUBLIC_FEEDBACK
+                and p.parent == data_dir / FEEDBACK_QUEUE_DIR
+                and p.suffix == ".json"
+            )
         ), p
-    assert queued_feedback(data_dir) == [{"lang": "zh", "text": FB_SUMMARY}]
+    expected_queue = [{"lang": "zh", "text": FB_SUMMARY}] if PUBLIC_FEEDBACK else []
+    assert queued_feedback(data_dir) == expected_queue
 
 
 # ---------------------------------------------------------------- session wipe

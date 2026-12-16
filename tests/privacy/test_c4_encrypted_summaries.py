@@ -47,6 +47,7 @@ from ._flows import (
     JA_SUMMARY,
     JA_SUMMARY2,
     NEEDLES,
+    PUBLIC_FEEDBACK,
     STATIC_RAW,
     STATIC_SUMMARY,
     ZH_RAW1,
@@ -161,6 +162,8 @@ def _is_public_feedback_item(root: Path, path: Path, data: bytes) -> bool:
     """A public-feedback queue file (or its temp file before the rename):
     exactly {"lang", "text"} with the confirmed, anonymised feedback summary.
     Changed 2026-12-16 (owner decision: feedback becomes a public issue)."""
+    if not PUBLIC_FEEDBACK:  # until PR #45: no plaintext exception at all
+        return False
     if path.parent != root / "data" / FEEDBACK_QUEUE_DIR or path.suffix not in (".json", ".tmp"):
         return False
     item = json.loads(data.decode("utf-8"))
@@ -234,7 +237,9 @@ def test_summary_encrypted_before_disk_write(sandbox, identity, monkeypatch):
     with running_app(data_dir, FakeLLM()) as b:
         tickets.append(opinion_flow_ja(b))
         tickets.append(opinion_flow_zh(b))
-        feedback_flow(b)  # public feedback: queued, no ticket
+        fb_ticket = feedback_flow(b)  # public feedback: queued, no ticket (after #45)
+        if fb_ticket is not None:
+            tickets.append(fb_ticket)
         status_lookup(b, tickets[0])
         # Checked while the app (and its SQLite connection) is still open...
         _assert_disk_holds_only_ciphertext(sandbox, watch, tickets)
@@ -249,10 +254,13 @@ def test_summary_encrypted_before_disk_write(sandbox, identity, monkeypatch):
     # Public feedback is the one confirmed text outside the ciphertext;
     # member-written (degraded) feedback is still encrypted.
     payloads = _decrypt_all(data_dir / "outbox", identity)
-    assert sorted(p["summary"] for p in payloads) == sorted(
-        [JA_SUMMARY2, ZH_SUMMARY2, STATIC_SUMMARY, DFB_SUMMARY]
-    )
-    assert queued_feedback(data_dir) == [{"lang": "ja", "text": FB_SUMMARY}]
+    encrypted = [JA_SUMMARY2, ZH_SUMMARY2, STATIC_SUMMARY, DFB_SUMMARY]
+    if PUBLIC_FEEDBACK:
+        assert queued_feedback(data_dir) == [{"lang": "ja", "text": FB_SUMMARY}]
+    else:  # until PR #45: feedback is still encrypted
+        encrypted.append(FB_SUMMARY)
+        assert queued_feedback(data_dir) == []
+    assert sorted(p["summary"] for p in payloads) == sorted(encrypted)
     assert sorted(p["ticket"] for p in payloads) == sorted(tickets)
     for p in payloads:
         assert set(p) == SUBMISSION_JSON_KEYS

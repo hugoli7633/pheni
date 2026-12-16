@@ -24,6 +24,7 @@ The GitHub API is always mocked here; nothing reaches the network.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import io
 import json
 import logging
@@ -40,7 +41,6 @@ from pyrage import x25519
 
 from app.llm import LLMResult
 from app.logs import configure_logging
-from app.storage import feedback_issues, github_issues
 from app.storage.submit_hook import StorageBackend, build_storage
 
 from ._flows import (
@@ -48,6 +48,8 @@ from ._flows import (
     FB_SUMMARY,
     FEEDBACK_QUEUE_DIR,
     NEEDLES,
+    PUBLIC_FEEDBACK,
+    PUBLIC_FEEDBACK_MARKS,
     TICKET_RE,
     Browser,
     FakeLLM,
@@ -64,9 +66,16 @@ from ._flows import (
 )
 from ._util import deep_strings
 
-# app.storage.feedback_issues / github_issues are used through their modules
-# (not "from ... import Name") so this file lints the same before and after
-# those modules exist (they arrive in a separate PR).
+# The code under test arrives in PR #45, after this tests-only PR. Until then
+# every test here is reported as PENDING (conftest.py), never silently
+# skipped; once app.storage.feedback_issues exists they all run.
+pytestmark = PUBLIC_FEEDBACK_MARKS
+feedback_issues: Any = None
+github_issues: Any = None
+if PUBLIC_FEEDBACK:
+    feedback_issues = importlib.import_module("app.storage.feedback_issues")
+    github_issues = importlib.import_module("app.storage.github_issues")
+
 TOKEN = "github_pat_11PRIVACYTEST0000000000_abcdefghijklmnopqrstuvwxyzABCDEFGH"
 REPO = "hugoli7633/pheni"
 ISSUES_URL = f"https://api.github.com/repos/{REPO}/issues"
