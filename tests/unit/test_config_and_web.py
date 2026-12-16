@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from app.config import load_settings
+from app.version import app_version
 from app.web.main import create_app
 
 
@@ -40,7 +41,7 @@ def test_healthz_and_headers():
     with TestClient(app) as c:
         r = c.get("/healthz")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok", "commit": "abcdef1234"}
+    assert r.json() == {"status": "ok", "commit": "abcdef1234", "version": app_version()}
     assert r.headers["cache-control"] == "no-store"
     assert r.headers["referrer-policy"] == "same-origin"
 
