@@ -2,6 +2,13 @@
 age ciphertext made with the representative's public key. The server never
 holds or reads a private key and never decrypts.
 
+One exception, decided by the owner on 2026-12-16: system feedback that the
+local LLM anonymised and the member confirmed (next to a "this will be
+public" notice) is published as a GitHub issue, so it is not encrypted. It
+waits in ``<data dir>/feedback-issues/*.json`` as exactly {"lang", "text"}
+(0600). The disk scan below allows that and nothing more: only that
+directory, only those keys, only the confirmed feedback summary.
+
 These drive the real web app with a fake LLM and the real AgeSubmitHook in a
 temporary data dir. The age identity used to check the ciphertext is
 generated per test and exists only in test memory.
@@ -31,7 +38,9 @@ from app.task.submit import Submission, SubmissionKind
 from app.web.main import create_app
 
 from ._flows import (
+    DFB_SUMMARY,
     FB_SUMMARY,
+    FEEDBACK_QUEUE_DIR,
     JA_NOTE,
     JA_RAW1,
     JA_RAW2,
@@ -47,6 +56,7 @@ from ._flows import (
     Browser,
     FakeClock,
     FakeLLM,
+    degraded_feedback_flow,
     degraded_flow,
     expect_view,
     feedback_flow,
@@ -54,6 +64,7 @@ from ._flows import (
     leaked,
     opinion_flow_ja,
     opinion_flow_zh,
+    queued_feedback,
     running_app,
     settings_for,
     status_lookup,
@@ -146,26 +157,47 @@ class DiskWatch:
             monkeypatch.setattr(os, name, snapshot(getattr(os, name)))
 
 
-def _check_file(root: Path, path: Path, data: bytes) -> None:
-    """A file on disk is either age ciphertext or the ticket index."""
+def _is_public_feedback_item(root: Path, path: Path, data: bytes) -> bool:
+    """A public-feedback queue file (or its temp file before the rename):
+    exactly {"lang", "text"} with the confirmed, anonymised feedback summary.
+    Changed 2026-12-16 (owner decision: feedback becomes a public issue)."""
+    if path.parent != root / "data" / FEEDBACK_QUEUE_DIR or path.suffix not in (".json", ".tmp"):
+        return False
+    item = json.loads(data.decode("utf-8"))
+    assert set(item) == {"lang", "text"}, f"{path}: unexpected keys {sorted(item)}"
+    assert item["text"] == FB_SUMMARY, f"{path}: not the confirmed feedback summary"
+    assert item["lang"] in ("ja", "zh")
+    if path.exists():
+        assert path.stat().st_mode & 0o777 == 0o600, f"{path} is not 0600"
+    return True
+
+
+def _check_file(root: Path, path: Path, data: bytes) -> bool:
+    """A file on disk is age ciphertext, the ticket index, or (returns True)
+    a public-feedback queue item."""
     if data.startswith(AGE_MAGIC):
-        return
+        return False
     if path.name == TICKET_DB and path.parent == root / "data" and data.startswith(SQLITE_MAGIC):
-        return
+        return False
+    if _is_public_feedback_item(root, path, data):
+        return True
     raise AssertionError(f"{path} is neither age ciphertext nor the ticket index: {data[:40]!r}")
 
 
 def _assert_disk_holds_only_ciphertext(root: Path, watch: DiskWatch, tickets: list[str]) -> None:
     needles = (*NEEDLES, *tickets)
+    # In a public-feedback item the confirmed feedback summary is expected;
+    # every other needle (raw text, opinions, questions, tickets) is not.
+    public_needles = tuple(n for n in needles if n not in ("pvsum", FB_SUMMARY))
     for path in files_under(root):
         data = path.read_bytes()
-        _check_file(root, path, data)
-        assert not leaked(data, needles), f"plaintext {leaked(data, needles)} in {path}"
+        check = public_needles if _check_file(root, path, data) else needles
+        assert not leaked(data, check), f"plaintext {leaked(data, check)} in {path}"
     for path, data in watch.transient:
         if not data:
             continue
-        _check_file(root, path, data)
-        assert not leaked(data, needles), f"plaintext {leaked(data, needles)} in transient {path}"
+        check = public_needles if _check_file(root, path, data) else needles
+        assert not leaked(data, check), f"plaintext {leaked(data, check)} in transient {path}"
     resolved_root = root.resolve()
     for path in watch.written:
         p = path if path.is_absolute() else Path.cwd() / path
@@ -202,21 +234,25 @@ def test_summary_encrypted_before_disk_write(sandbox, identity, monkeypatch):
     with running_app(data_dir, FakeLLM()) as b:
         tickets.append(opinion_flow_ja(b))
         tickets.append(opinion_flow_zh(b))
-        tickets.append(feedback_flow(b))
+        feedback_flow(b)  # public feedback: queued, no ticket
         status_lookup(b, tickets[0])
         # Checked while the app (and its SQLite connection) is still open...
         _assert_disk_holds_only_ciphertext(sandbox, watch, tickets)
-    with running_app(data_dir, FakeLLM(fail=["clarify"])) as b:
+    with running_app(data_dir, FakeLLM(fail=["clarify", "anonymize"])) as b:
         tickets.append(degraded_flow(b))
+        tickets.append(degraded_feedback_flow(b))
     # ...and after shutdown.
     _assert_disk_holds_only_ciphertext(sandbox, watch, tickets)
 
     # Positive control: the confirmed summaries did reach disk, inside the
     # ciphertext, so the scan above looked at the right bytes.
+    # Public feedback is the one confirmed text outside the ciphertext;
+    # member-written (degraded) feedback is still encrypted.
     payloads = _decrypt_all(data_dir / "outbox", identity)
     assert sorted(p["summary"] for p in payloads) == sorted(
-        [JA_SUMMARY2, ZH_SUMMARY2, FB_SUMMARY, STATIC_SUMMARY]
+        [JA_SUMMARY2, ZH_SUMMARY2, STATIC_SUMMARY, DFB_SUMMARY]
     )
+    assert queued_feedback(data_dir) == [{"lang": "ja", "text": FB_SUMMARY}]
     assert sorted(p["ticket"] for p in payloads) == sorted(tickets)
     for p in payloads:
         assert set(p) == SUBMISSION_JSON_KEYS

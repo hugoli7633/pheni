@@ -1,5 +1,9 @@
 """Constraint 5: the chat service calls no external AI. Its only egress is the
-configured OpenAI-compatible endpoint (a local model).
+configured OpenAI-compatible endpoint (a local model), plus, since the owner's
+decision of 2026-12-16, one narrow non-AI exception: opening an issue in the
+project's own GitHub repository for confirmed, anonymised system feedback
+(app/storage/github_issues.py). The tests at the end pin that exception to
+POST https://api.github.com/repos/<repo>/issues and nothing else.
 
 cli/ is excluded on purpose: the representative's offline tools may use an
 external AI on already-anonymised summaries (PROJECT_SPEC.md section 7).
@@ -56,7 +60,13 @@ NETWORK_MODULES = {
     "ftplib",
 }
 # The only files in app/ allowed to import a network client.
-EGRESS_FILES = {"app/llm/client.py", "app/llm/egress.py"}
+# Changed 2026-12-16 (owner decision: system feedback becomes a public GitHub
+# issue): app/storage/github_issues.py was added. It can only open an issue in
+# the configured repo (see test_github_* below); it talks to no AI.
+EGRESS_FILES = {"app/llm/client.py", "app/llm/egress.py", "app/storage/github_issues.py"}
+GITHUB_EGRESS = "app/storage/github_issues.py"
+# The only module allowed to use the GitHub client.
+GITHUB_EGRESS_USERS = {"app/storage/feedback_issues.py"}
 # Hostname-shaped mentions only (prose like "OpenAI-compatible" is fine).
 AI_HOST_RE = re.compile(
     r"(openai\.com|openai\.azure|anthropic\.com|claude\.ai|generativelanguage\.|"
@@ -214,3 +224,76 @@ def test_client_ignores_proxy_environment(monkeypatch):
     c = LLMClient(LLMSettings())
     assert c.http.trust_env is False
     asyncio.run(c.aclose())
+
+
+# ---------------------------------------------------------------- GitHub (feedback issues)
+# Added 2026-12-16 with the owner's decision that system feedback becomes a
+# public GitHub issue. The GitHub client is the only egress besides the LLM;
+# these pin it to one endpoint so it cannot become a general network path.
+
+GH_TOKEN = "github_pat_11PRIVACYTEST0000000000_abcdefghijklmnopqrstuvwxyzABCDEFGH"
+GH_REPO = "hugoli7633/pheni"
+GH_ISSUES = f"https://api.github.com/repos/{GH_REPO}/issues"
+
+
+def test_github_client_used_only_by_the_feedback_publisher():
+    users = {
+        rel(path)
+        for path in app_python_files()
+        if "app.storage.github_issues" in imported_modules(path)
+    }
+    assert users <= GITHUB_EGRESS_USERS, f"GitHub client imported by {users - GITHUB_EGRESS_USERS}"
+    assert (REPO_ROOT / GITHUB_EGRESS).is_file()
+
+
+def test_github_client_reaches_only_the_issues_endpoint(monkeypatch):
+    from app.storage.github_issues import GitHubIssueClient, IssuePublishError
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(201, json={"number": 1})
+
+    async def run() -> None:
+        c = GitHubIssueClient(GH_TOKEN, GH_REPO, transport=httpx.MockTransport(handler))
+        assert c.http.trust_env is False and c.http.follow_redirects is False
+        await c.create_issue("member feedback: 2026-12-16", "body", ("member-feedback",))
+        for method, url in (
+            ("POST", "https://api.openai.com/v1/chat/completions"),
+            ("POST", "https://api.anthropic.com/v1/messages"),
+            ("POST", "https://api.github.com/repos/someone/else/issues"),
+            ("POST", f"{GH_ISSUES}/1/comments"),
+            ("PATCH", f"{GH_ISSUES}/1"),
+            ("GET", "https://api.github.com/user"),
+            ("POST", GH_ISSUES.replace("https://", "http://")),
+        ):
+            with pytest.raises(IssuePublishError):
+                await c.http.request(method, url, json={})
+        await c.aclose()
+
+    asyncio.run(run())
+    assert [(r.method, str(r.url)) for r in seen] == [("POST", GH_ISSUES)]
+    assert not is_known_external_ai_host(seen[0].url.host)
+
+
+def test_github_redirect_not_followed():
+    from app.storage.github_issues import GitHubIssueClient, IssuePublishError
+
+    hits: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hits.append(request.url.host)
+        return httpx.Response(307, headers={"Location": "https://api.openai.com/v1/x"})
+
+    async def run() -> None:
+        c = GitHubIssueClient(GH_TOKEN, GH_REPO, transport=httpx.MockTransport(handler))
+        try:
+            with pytest.raises(IssuePublishError):
+                await c.create_issue("t", "b", ())
+        finally:
+            await c.aclose()
+
+    asyncio.run(run())
+    assert hits == ["api.github.com"]

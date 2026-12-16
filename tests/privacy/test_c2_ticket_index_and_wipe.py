@@ -22,6 +22,8 @@ from app.storage.tickets import VALID_STATUSES, TicketIndex
 
 from ._flows import (
     CSRF_RE,
+    FB_SUMMARY,
+    FEEDBACK_QUEUE_DIR,
     JA_NOTE,
     JA_RAW1,
     JA_RAW2,
@@ -36,6 +38,7 @@ from ._flows import (
     leaked,
     opinion_flow_ja,
     opinion_flow_zh,
+    queued_feedback,
     running_app,
     settings_for,
     status_lookup,
@@ -68,7 +71,9 @@ def test_ticket_index_has_no_content_columns(tmp_path, identity):
     with running_app(data_dir, FakeLLM()) as b:
         tickets.append(opinion_flow_ja(b))
         tickets.append(opinion_flow_zh(b))
-        tickets.append(feedback_flow(b, "zh"))
+        # Changed 2026-12-16 (owner decision): feedback is published as a
+        # public GitHub issue and gets no ticket, so it adds no index row.
+        feedback_flow(b, "zh")
         for t in tickets:
             status_lookup(b, t)
             assert "受付済み" in b.last
@@ -107,7 +112,7 @@ def test_ticket_index_has_no_content_columns(tmp_path, identity):
         assert status in VALID_STATUSES
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", updated_at), f"not date-only: {updated_at!r}"
         date.fromisoformat(updated_at)
-    assert sorted(r[1] for r in rows) == sorted(["discussing", "received", "received", "received"])
+    assert sorted(r[1] for r in rows) == sorted(["discussing", "received", "received"])
 
     # Raw bytes of the database (and any journal next to it): no ticket id in
     # any typed form, no conversation content.
@@ -118,9 +123,16 @@ def test_ticket_index_has_no_content_columns(tmp_path, identity):
         found = leaked(p.read_bytes(), needles)
         assert not found, f"{p.name} contains {found}"
 
-    # Nothing else lives in the data dir.
+    # Nothing else lives in the data dir, except the public-feedback queue
+    # (changed 2026-12-16): {"lang", "text"} items, no ticket, no content
+    # other than the confirmed feedback summary.
     for p in files_under(data_dir):
-        assert p == db or (p.parent == data_dir / "outbox" and p.suffix == ".age"), p
+        assert (
+            p == db
+            or (p.parent == data_dir / "outbox" and p.suffix == ".age")
+            or (p.parent == data_dir / FEEDBACK_QUEUE_DIR and p.suffix == ".json")
+        ), p
+    assert queued_feedback(data_dir) == [{"lang": "zh", "text": FB_SUMMARY}]
 
 
 # ---------------------------------------------------------------- session wipe

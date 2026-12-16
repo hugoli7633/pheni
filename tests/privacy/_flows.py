@@ -46,9 +46,26 @@ JA_SUMMARY2 = "ある部署で残業の強要がある。pvsum-ja-2"
 ZH_SUMMARY = "某部门的上司经常要求员工加班。pvsum-zh-1"
 ZH_SUMMARY2 = "某部门存在被要求加班的情况。pvsum-zh-2"
 FB_SUMMARY = "画面のボタンが押しにくいという意見。pvsum-fb"
+# Feedback written by the member into the degraded static form (no LLM
+# anonymisation): it keeps the encrypted path, it is never published.
+DFB_SUMMARY = "文字が小さくて読みにくい。pvsum-dfb"
+
+# Feedback about the system (LLM-anonymised and confirmed) is published as a
+# public GitHub issue (owner decision 2026-12-16). Until then it waits in this
+# queue under the data dir as {"lang", "text"}: the only plaintext a privacy
+# test allows on disk, and only FB_SUMMARY in it.
+FEEDBACK_QUEUE_DIR = "feedback-issues"
 
 MEMBER_TEXTS = (JA_RAW1, JA_RAW2, JA_NOTE, ZH_RAW1, ZH_RAW2, ZH_NOTE, FB_RAW, STATIC_RAW)
-SUMMARIES = (JA_SUMMARY, JA_SUMMARY2, ZH_SUMMARY, ZH_SUMMARY2, FB_SUMMARY, STATIC_SUMMARY)
+SUMMARIES = (
+    JA_SUMMARY,
+    JA_SUMMARY2,
+    ZH_SUMMARY,
+    ZH_SUMMARY2,
+    FB_SUMMARY,
+    STATIC_SUMMARY,
+    DFB_SUMMARY,
+)
 QUESTIONS = (JA_QUESTION, ZH_QUESTION)
 # Substrings that must never show up where content is forbidden. The markers
 # catch partial leaks (truncated / re-encoded text); the names catch leaks of
@@ -221,7 +238,7 @@ def expect_view(b: Browser, view: str) -> None:
 
 
 # ---------------------------------------------------------------- full flows
-# Each returns the issued ticket id.
+# Each returns the issued ticket id (feedback_flow: none, see there).
 
 
 def opinion_flow_ja(b: Browser) -> str:
@@ -256,14 +273,42 @@ def opinion_flow_zh(b: Browser) -> str:
     return ticket_of(b.last)
 
 
-def feedback_flow(b: Browser, lang: str = "ja") -> str:
+def feedback_flow(b: Browser, lang: str = "ja") -> None:
+    """System feedback: queued for a public GitHub issue, no ticket.
+
+    Changed 2026-12-16 (owner decision): this used to end on ticket_issued
+    with the summary age-encrypted; now it ends on feedback_sent, shows no
+    ticket, and the confirm page must carry the public-issue notice.
+    """
     b.start("feedback", lang)
     expect_view(b, "describe")
     b.post("/message", {"text": FB_RAW})
     expect_view(b, "confirm_summary")
+    assert 'id="public-notice"' in b.last, "no public-issue notice on the confirm page"
+    b.post("/confirm", {"action": "confirm"})
+    expect_view(b, "feedback_sent")
+    assert TICKET_RE.search(b.last) is None, "public feedback must not issue a ticket"
+
+
+def degraded_feedback_flow(b: Browser, lang: str = "ja") -> str:
+    """Needs an LLM that fails: member-written feedback stays encrypted."""
+    b.start("feedback", lang)
+    b.post("/message", {"text": FB_RAW})
+    expect_view(b, "static_form")
+    b.post("/form", {"summary": DFB_SUMMARY})
+    expect_view(b, "confirm_summary")
+    assert 'id="public-notice"' not in b.last
     b.post("/confirm", {"action": "confirm"})
     expect_view(b, "ticket_issued")
     return ticket_of(b.last)
+
+
+def queued_feedback(data_dir: Path) -> list[dict[str, Any]]:
+    """The public-feedback queue items (JSON), oldest name first."""
+    return [
+        json.loads(p.read_text(encoding="utf-8"))
+        for p in sorted((data_dir / FEEDBACK_QUEUE_DIR).glob("*.json"))
+    ]
 
 
 def degraded_flow(b: Browser, lang: str = "ja") -> str:
