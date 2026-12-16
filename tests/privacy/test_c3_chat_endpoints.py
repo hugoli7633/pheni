@@ -37,7 +37,6 @@ from ._flows import (
     JA_RAW1,
     JA_RAW2,
     NEEDLES,
-    PUBLIC_FEEDBACK,
     STATIC_RAW,
     STATIC_SUMMARY,
     ZH_RAW1,
@@ -199,10 +198,7 @@ def test_chat_endpoints_log_no_content(tmp_path, identity, logs, capfd, lang):
         tickets.append(flow(b))
         # Public feedback (changed 2026-12-16): queued for a GitHub issue,
         # no ticket; its queue event is checked below like every other log.
-        # Until PR #45 it is still encrypted and returns a ticket.
-        fb_ticket = feedback_flow(b, lang)
-        if fb_ticket is not None:
-            tickets.append(fb_ticket)
+        feedback_flow(b, lang)
         status_lookup(b, tickets[0], lang)
         _error_paths(b, lang)
 
@@ -270,7 +266,7 @@ def test_chat_endpoints_log_no_content(tmp_path, identity, logs, capfd, lang):
         "event=web.unhandled error_code=RuntimeError",
         "event=web.session_missing",
         "event=task.submitted",
-        *(["event=feedback_issue.queued"] if PUBLIC_FEEDBACK else []),
+        "event=feedback_issue.queued",
     ):
         assert expected in out, f"expected {expected!r} in the log"
 

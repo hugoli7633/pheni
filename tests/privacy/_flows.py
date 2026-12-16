@@ -10,14 +10,12 @@ logs and object graphs.
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import json
 import re
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
-import pytest
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
@@ -53,31 +51,10 @@ FB_SUMMARY = "画面のボタンが押しにくいという意見。pvsum-fb"
 DFB_SUMMARY = "文字が小さくて読みにくい。pvsum-dfb"
 
 # Feedback about the system (LLM-anonymised and confirmed) is published as a
-# public GitHub issue (owner decision 2026-12-16). Until then it waits in this
-# queue under the data dir as {"lang", "text"}: the only plaintext a privacy
+# public GitHub issue (owner decision 2026-12-16). Until it is published it
+# waits in this queue under the data dir as {"lang", "text"}: the only plaintext a privacy
 # test allows on disk, and only FB_SUMMARY in it.
 FEEDBACK_QUEUE_DIR = "feedback-issues"
-
-# Transition (PR #44 lands before the code in PR #45): the public-feedback
-# path exists iff this module exists. Before that, every changed feedback
-# check keeps its old assertion (encrypted, ticket) and the checks of the new
-# path are reported as PENDING (conftest.py; never a silent skip). After #45
-# both run with the new assertions only. A later tests/privacy-only PR
-# removes this switch and the old branches.
-PUBLIC_FEEDBACK = importlib.util.find_spec("app.storage.feedback_issues") is not None
-_NEEDS_PUBLIC_FEEDBACK = pytest.mark.pending(
-    phase="P4",
-    constraint=4,
-    reason="needs app.storage.feedback_issues (system feedback -> public GitHub issue, PR #45)",
-)
-
-
-def public_feedback_only(obj):  # type: ignore[no-untyped-def]
-    """Mark a test (or use as ``pytestmark``) that needs the public-feedback code."""
-    return obj if PUBLIC_FEEDBACK else _NEEDS_PUBLIC_FEEDBACK(obj)
-
-
-PUBLIC_FEEDBACK_MARKS = [] if PUBLIC_FEEDBACK else [_NEEDS_PUBLIC_FEEDBACK]
 
 MEMBER_TEXTS = (JA_RAW1, JA_RAW2, JA_NOTE, ZH_RAW1, ZH_RAW2, ZH_NOTE, FB_RAW, STATIC_RAW)
 SUMMARIES = (
@@ -296,27 +273,20 @@ def opinion_flow_zh(b: Browser) -> str:
     return ticket_of(b.last)
 
 
-def feedback_flow(b: Browser, lang: str = "ja") -> str | None:
-    """System feedback. Returns the ticket (old path) or None (public path).
+def feedback_flow(b: Browser, lang: str = "ja") -> None:
+    """System feedback (LLM-anonymised, confirmed): published as a public issue.
 
-    Changed 2026-12-16 (owner decision): with the public-feedback code it ends
-    on feedback_sent, shows no ticket, and the confirm page must carry the
-    public-issue notice. Without it (until PR #45), the old check: encrypted,
-    ticket_issued.
+    Changed 2026-12-16 (owner decision): it ends on feedback_sent, shows no
+    ticket, and the confirm page must carry the public-issue notice.
     """
     b.start("feedback", lang)
     expect_view(b, "describe")
     b.post("/message", {"text": FB_RAW})
     expect_view(b, "confirm_summary")
-    if not PUBLIC_FEEDBACK:
-        b.post("/confirm", {"action": "confirm"})
-        expect_view(b, "ticket_issued")
-        return ticket_of(b.last)
     assert 'id="public-notice"' in b.last, "no public-issue notice on the confirm page"
     b.post("/confirm", {"action": "confirm"})
     expect_view(b, "feedback_sent")
     assert TICKET_RE.search(b.last) is None, "public feedback must not issue a ticket"
-    return None
 
 
 def degraded_feedback_flow(b: Browser, lang: str = "ja") -> str:

@@ -23,7 +23,6 @@ from app.config import LLMSettings
 from app.llm.client import LLMClient, LLMErrorCode
 from app.llm.egress import EgressPolicyError, is_known_external_ai_host
 
-from ._flows import PUBLIC_FEEDBACK, public_feedback_only
 from ._util import REPO_ROOT, app_python_files, imported_modules, rel, string_literals
 
 AI_SDKS = {
@@ -244,11 +243,9 @@ def test_github_client_used_only_by_the_feedback_publisher():
         if "app.storage.github_issues" in imported_modules(path)
     }
     assert users <= GITHUB_EGRESS_USERS, f"GitHub client imported by {users - GITHUB_EGRESS_USERS}"
-    # Until PR #45 the module does not exist yet; afterwards it must.
-    assert (REPO_ROOT / GITHUB_EGRESS).is_file() == PUBLIC_FEEDBACK
+    assert (REPO_ROOT / GITHUB_EGRESS).is_file()
 
 
-@public_feedback_only
 def test_github_client_reaches_only_the_issues_endpoint(monkeypatch):
     from app.storage.github_issues import GitHubIssueClient, IssuePublishError
 
@@ -281,7 +278,6 @@ def test_github_client_reaches_only_the_issues_endpoint(monkeypatch):
     assert not is_known_external_ai_host(seen[0].url.host)
 
 
-@public_feedback_only
 def test_github_redirect_not_followed():
     from app.storage.github_issues import GitHubIssueClient, IssuePublishError
 
