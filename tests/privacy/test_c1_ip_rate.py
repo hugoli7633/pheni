@@ -372,7 +372,7 @@ def test_counters_and_windows_are_wiped_at_salt_rotation(sandbox, monkeypatch): 
         access_layer = next(layer for layer in guard.layers if layer.name == "access_code")
         assert old <= set(guard.ip_quota._counts) | set(access_layer._per_ip)  # control
 
-        wall.now += timedelta(days=1)  # UTC midnight: new salt
+        wall.now += timedelta(days=1)  # the next day: new salt
         new = {guard.ip_hasher.hash_ip(key_of(ip)) for ip in (V4_A, V4_B)}
         assert not (new & old), "the salt did not rotate"
         # The first request of the new day: counters start empty.
