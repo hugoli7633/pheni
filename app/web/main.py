@@ -76,7 +76,15 @@ from app.task.machine import ROLE_ASSISTANT, ROLE_MEMBER
 from app.task.session_store import InMemorySessionStore
 from app.version import UNKNOWN, app_version, resolve_commit_hash, short
 from app.web import announcements
-from app.web.guard_hook import Action, AllowAll, Guard, GuardDecision, GuardHarness
+from app.web.guard_hook import (
+    Action,
+    AllowAll,
+    Guard,
+    GuardDecision,
+    GuardHarness,
+    clean_draft,
+    normalize_newlines,
+)
 from app.web.i18n import load_locale, negotiate_lang
 from app.web.security import (
     CSRF_FIELD,
@@ -488,7 +496,14 @@ def create_app(
 
     def field_str(form: FormData, name: str) -> str:
         value = form.get(name)
-        return value if isinstance(value, str) else ""
+        return normalize_newlines(value) if isinstance(value, str) else ""
+
+    def typed_text(form: FormData) -> str | None:
+        """What the member typed (one of these per form), to give back."""
+        for name in ("text", "note", "summary"):
+            if value := clean_draft(field_str(form, name)):
+                return value
+        return None
 
     def guard_rejected(request: Request, decision: GuardDecision, form: FormData) -> Response:
         """Render a guard rejection: special page, ended session, or current view + message."""
@@ -501,7 +516,7 @@ def create_app(
             message = message.replace("{max}", str(engine.limits.max_input_chars))
         draft = None
         if decision.keep_draft:
-            draft = field_str(form, "text") or field_str(form, "note") or None
+            draft = typed_text(form)
         if decision.view == ACCESS_VIEW:
             # Never the submitted code: no draft, nothing from the form.
             stale = bool(sid) and not is_live(sid or "")
@@ -630,7 +645,7 @@ def create_app(
                     request,
                     "busy",
                     lang=current_lang(request),
-                    draft=field_str(form, "text") or field_str(form, "note") or None,
+                    draft=typed_text(form),
                     status=503,
                 )
             reply = await engine.handle(sid, event)

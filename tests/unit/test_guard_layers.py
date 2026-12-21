@@ -210,7 +210,11 @@ def test_input_layer():
     assert d is not None and d.error_code == "GUARD_INPUT_PASTE"
     for bad in ("abc\x00", "\x1b[31m", "x\x7f", "￾", "a\x08b"):
         d = check(text=bad)
-        assert d is not None and d.error_code == "GUARD_INPUT_BINARY" and not d.keep_draft
+        assert d is not None and d.error_code == "GUARD_INPUT_BINARY" and d.keep_draft
+    # A browser posts line breaks as CRLF; they count once, like in maxlength.
+    assert check(text="12345\r\n789\r\n") is None
+    d = check(text="a\rb\rc\rd")
+    assert d is not None and d.error_code == "GUARD_INPUT_PASTE"
     d = check(note="x" * 11)
     assert d is not None and d.error_code == "GUARD_INPUT_TOO_LONG"
     assert check(summary="x" * 50) is None  # summary has the engine's own limit
@@ -371,17 +375,76 @@ def test_off_topic_is_conservative(text):
     assert not is_off_topic(text)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "週に3回、レポートを書いています",
+        "毎日レポートを書いていて寝る時間がありません",
+        "レポートを書いてほしいと毎晩言われる",
+        "コードを書いてくれない人がいて困る",
+        "顧客へのメールを英語に訳しています",
+        "翻訳してもらえないので自分でやっています",
+        "言い訳してくる",
+        "天気がどうなるか分からず予定が立たない",
+        "子どもの宿題を見る時間がない",
+        "雑談ばかりで集中できない",
+        "客户的邮件要我帮忙翻译一下，每天都有",
+        "每天都要翻译一下客户的邮件",
+        "把邮件翻译成英文很花时间",
+        "最近天气太热，空调多少度都不凉",
+        "不管天气如何，都要在外面站着",
+        "每天写代码写到半夜",
+        "没有人帮我写程序，只能自己来",
+        "论文没时间写",
+        "没时间陪孩子写作业",
+        "总有人在旁边闲聊，很吵",
+        "被当成笑话说来说去",
+        "I write code until midnight every day",
+        "I translate documents every day",
+    ],
+)
+def test_off_topic_leaves_descriptions_alone(text):
+    assert not is_off_topic(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "レポートを書いてください",
+        "コードを書いてほしいです",
+        "翻訳してもらえますか？",
+        "英語に翻訳して：おはよう",
+        "これを英語に訳してくれませんか",
+        "俳句を作って",
+        "雑談しよう",
+        "宿題を手伝ってください",
+        "翻译一下这句话",
+        "请帮我写一首诗",
+        "写一段代码",
+        "明天天气怎么样？",
+        "推荐几部电影",
+        "把这句话翻译成英文",
+        "please translate this: hello",
+        "Can you write a python script",
+        "毎日忙しいです。翻訳してください",
+        "每天都很忙。帮我写一个脚本",
+    ],
+)
+def test_off_topic_still_detects_requests(text):
+    assert is_off_topic(text)
+
+
 def test_off_topic_layer_strikes_and_end():
     clock = Clock()
     g = guard_with(clock, rate=RateLimits(per_session_seconds_between_messages=0))
     codes = []
     for _ in range(3):
         d = run(g.check_parts("message", {"text": "讲个笑话吧"}, "live-1"))
-        codes.append((d.error_code, d.end_session, d.status_code))
+        codes.append((d.error_code, d.end_session, d.status_code, d.keep_draft))
     assert codes == [
-        ("GUARD_OFF_TOPIC", False, 200),
-        ("GUARD_OFF_TOPIC_LAST", False, 200),
-        ("GUARD_OFF_TOPIC_END", True, 200),
+        ("GUARD_OFF_TOPIC", False, 200, True),
+        ("GUARD_OFF_TOPIC_LAST", False, 200, True),
+        ("GUARD_OFF_TOPIC_END", True, 200, False),
     ]
 
 

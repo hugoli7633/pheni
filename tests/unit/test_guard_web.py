@@ -130,6 +130,38 @@ def test_input_too_long_keeps_draft_and_view(make, logs):  # noqa: F811
     assert_clean_logs(logs.getvalue(), long)
 
 
+def test_binary_rejection_gives_the_text_back_without_the_bad_characters(make):
+    b, _, _ = make(opinion_llm())
+    start(b)
+    r = b.post("/message", {"text": RAW + "\x00\x1b"})
+    assert r.status_code == 400 and "送れない文字" in r.text
+    assert RAW in r.text and "\x00" not in r.text and "\x1b" not in r.text
+
+
+def test_line_breaks_count_once_towards_the_length(make):
+    llm = opinion_llm()
+    b, _, _ = make(llm)
+    start(b)
+    text = "\r\n".join(["あ" * 79] * 10)  # 799 characters in the browser, 808 posted
+    r = b.post("/message", {"text": text})
+    assert r.status_code == 200 and view_of(r.text) == "answer_question"
+    assert llm.calls  # accepted by the guard and by the engine
+
+
+def test_read_only_keeps_what_the_member_typed(make, tmp_path):
+    b, _, _ = make(FakeLLM(clarify=[Fail()]))
+    start(b)
+    set_control(tmp_path, json.dumps({"read_only": True}))
+    r = b.post("/message", {"text": RAW})
+    assert r.status_code == 503 and view_of(r.text) == "describe" and RAW in r.text
+    set_control(tmp_path, json.dumps({"read_only": False}))
+    r = b.post("/message", {"text": RAW})
+    assert view_of(r.text) == "static_form"
+    set_control(tmp_path, json.dumps({"read_only": True}))
+    r = b.post("/form", {"summary": SUMMARY, "category": "hours"})
+    assert r.status_code == 503 and view_of(r.text) == "static_form" and SUMMARY in r.text
+
+
 def test_session_rate_limit(make):
     clock = Clock()
     b, _, _ = make(
@@ -286,9 +318,10 @@ def test_off_topic_three_times_ends_session(make, logs):  # noqa: F811
         r = b.post("/message", {"text": OFF})
         assert r.status_code == 200 and view_of(r.text) == "describe"
         assert "職場についてのご意見" in r.text
-        assert OFF not in r.text  # not echoed back
+        assert OFF in r.text  # given back: a wrong hit must not cost the text
     r = b.post("/message", {"text": OFF})
     assert view_of(r.text) == "ended"
+    assert OFF not in r.text
     assert "会話を終了しました" in r.text
     assert (
         "max-age=0" in r.headers["set-cookie"].lower()

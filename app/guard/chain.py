@@ -34,7 +34,6 @@ from __future__ import annotations
 import logging
 import os
 import time
-import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -62,7 +61,14 @@ from app.guard.limits import GuardLimits, load_limits
 from app.guard.llm import GuardedLLM
 from app.guard.offtopic import is_off_topic
 from app.logs import log_event
-from app.web.guard_hook import ALLOW, Action, GuardDecision, ServiceStatus
+from app.web.guard_hook import (
+    ALLOW,
+    Action,
+    GuardDecision,
+    ServiceStatus,
+    is_unsendable,
+    normalize_newlines,
+)
 from app.web.security import SESSION_COOKIE
 
 logger = logging.getLogger("app.guard")
@@ -73,8 +79,6 @@ _SESSION_ACTIONS = frozenset({"message", "static_form", "confirm", "ticket", "ab
 # max_message_chars (the static-form summary has the engine's own limit).
 _TEXT_FIELDS = ("text", "note", "summary", "ticket")
 _MESSAGE_FIELDS = ("text", "note")
-_ALLOWED_CONTROLS = frozenset("\t\n\r")
-_NONCHARACTERS = frozenset("\ufffe\uffff")
 
 
 class Clock(Protocol):
@@ -162,7 +166,7 @@ class ControlLayer:
                 return None
             if action == "start" and not new_session:
                 return None
-            return reject("GUARD_READ_ONLY", 503)
+            return reject("GUARD_READ_ONLY", 503, keep_draft=True)
         if flags.pause_new_sessions:
             if new_session:
                 return reject("GUARD_PAUSED", 503)
@@ -192,16 +196,8 @@ class SessionRateLayer:
 
 
 def has_binary(text: str) -> bool:
-    """Control characters (other than tab / newline), lone surrogates, U+FFFE/FFFF.
-
-    Private-use and not-yet-assigned code points are allowed: IMEs and new
-    emoji use them, and they are not a sign of a binary paste."""
-    for ch in text:
-        if ch in _ALLOWED_CONTROLS:
-            continue
-        if unicodedata.category(ch) in ("Cc", "Cs") or ch in _NONCHARACTERS:
-            return True
-    return False
+    """Any character :func:`app.web.guard_hook.is_unsendable` rejects."""
+    return any(is_unsendable(ch) for ch in text)
 
 
 class InputLayer:
@@ -213,11 +209,11 @@ class InputLayer:
 
     async def check(self, ctx: GuardContext) -> GuardDecision | None:
         for name in _TEXT_FIELDS:
-            value = ctx.value(name)
+            value = normalize_newlines(ctx.value(name))
             if not value:
                 continue
             if has_binary(value):
-                return reject("GUARD_INPUT_BINARY", 400)
+                return reject("GUARD_INPUT_BINARY", 400, keep_draft=True)
             if name in _MESSAGE_FIELDS:
                 if len(value) > self.max_chars:
                     return reject("GUARD_INPUT_TOO_LONG", 400, keep_draft=True)
@@ -247,6 +243,9 @@ class OffTopicLayer:
     * ``GUARD_OFF_TOPIC_LAST``  the same, plus: one more ends the session
     * ``GUARD_OFF_TOPIC_END``   the session is ended and wiped
 
+    Until the end the member's text is given back, so a wrong hit costs a
+    rewording, not the text.
+
     Only this layer counts strikes. An off-topic judgement by the LLM
     (``ClarifyOutput.off_topic``) only shows a notice, so a model false
     positive can never end a session."""
@@ -267,8 +266,8 @@ class OffTopicLayer:
         if self.max_strikes and st.off_topic_strikes >= self.max_strikes:
             return reject("GUARD_OFF_TOPIC_END", 200, end_session=True)
         if self.max_strikes and st.off_topic_strikes == self.max_strikes - 1:
-            return reject("GUARD_OFF_TOPIC_LAST", 200)
-        return reject("GUARD_OFF_TOPIC", 200)
+            return reject("GUARD_OFF_TOPIC_LAST", 200, keep_draft=True)
+        return reject("GUARD_OFF_TOPIC", 200, keep_draft=True)
 
 
 class ConcurrencyLayer:
