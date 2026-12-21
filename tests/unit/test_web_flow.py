@@ -26,6 +26,7 @@ from app.config import load_settings
 from app.llm import LLMErrorCode, LLMResult
 from app.logs import configure_logging
 from app.storage.queue import AGE_MAGIC
+from app.task import State
 from app.task.schemas import MAX_SUMMARY_CHARS
 from app.web.main import create_app
 
@@ -206,6 +207,18 @@ def ticket_of(html: str) -> str:
     return m.group(1)
 
 
+def _textarea(page: str) -> str:
+    m = re.search(r"<textarea[^>]*>(.*?)</textarea>", page, re.S)
+    assert m, "no text box"
+    return m.group(1)
+
+
+def _details(page: str) -> str:
+    m = re.search(r'<details class="written">(.*?)</details>', page, re.S)
+    assert m, "no folded text"
+    return m.group(1)
+
+
 def start(b: Browser, entry: str):  # type: ignore[no-untyped-def]
     b.get("/")
     return b.post("/start", {"entry": entry})
@@ -354,18 +367,29 @@ def test_degraded_static_form(browser_factory, identity, tmp_path, logs, llm):
     assert 'data-view="static_form"' in r.text
     assert "自動で要約するしくみが使えません" in r.text
 
+    # What the member wrote is there to look at, folded, not in the summary box.
+    assert RAW in _details(r.text) and RAW not in _textarea(r.text)
+
     r = b.post("/form", {"summary": STATIC_SUMMARY})  # no category picked
     assert 'data-view="static_form"' in r.text and "分類を選んでください" in r.text
+    assert STATIC_SUMMARY in _textarea(r.text)  # not lost
+    r = b.post("/form", {"summary": STATIC_SUMMARY + "x" * 1200, "category": "hours"})
+    assert "長すぎます" in r.text and STATIC_SUMMARY in _textarea(r.text)
+    assert re.search(r'value="hours" required checked', r.text)
 
     r = b.post("/form", {"summary": STATIC_SUMMARY, "category": "hours"})
     assert 'data-view="confirm_summary"' in r.text and STATIC_SUMMARY in r.text
 
-    r = b.post("/confirm", {"action": "revise"})  # back to the form, prefilled
-    assert 'data-view="static_form"' in r.text and STATIC_SUMMARY in r.text
-    b.post("/form", {"summary": STATIC_SUMMARY, "category": "hours"})
+    for _ in range(4):  # editing one's own text is not limited, and takes no note
+        assert 'name="note"' not in r.text and "要約を書き直す" in r.text
+        r = b.post("/confirm", {"action": "revise"})  # back to the form, prefilled
+        assert 'data-view="static_form"' in r.text and STATIC_SUMMARY in _textarea(r.text)
+        r = b.post("/form", {"summary": STATIC_SUMMARY, "category": "hours"})
+        assert RAW not in r.text  # only on the form page
 
     r = b.post("/confirm", {"action": "confirm"})
     assert 'data-view="ticket_issued"' in r.text
+    assert RAW not in r.text and RAW not in b.get("/").text  # gone with the session
     payload = decrypt(outbox_files(tmp_path)[0], identity)
     assert payload["degraded"] is True
     assert payload["summary"] == STATIC_SUMMARY and payload["category"] == "hours"
@@ -411,13 +435,59 @@ def test_degraded_feedback_stays_encrypted(browser_factory, identity, tmp_path):
     r = b.post("/form", {"summary": FB_SUMMARY})
     assert 'data-view="confirm_summary"' in r.text
     assert 'id="public-notice"' not in r.text
+    assert "下の要約だけです" in r.text and "要約と分類" not in r.text  # there is no category
     r = b.post("/confirm", {"action": "confirm"})
     ticket = ticket_of(r.text)
+    assert "進捗を確認する" in r.text  # what the number is for
     payload = decrypt(outbox_files(tmp_path)[0], identity)
     assert payload["kind"] == "feedback" and payload["degraded"] is True
     assert payload["ticket"] == ticket
     assert list((tmp_path / "data" / "feedback-issues").glob("*.json")) == []
     assert_no_member_text_on_disk(tmp_path)
+
+
+@pytest.mark.parametrize("lang", ["ja", "zh"])
+def test_unknown_ticket_can_be_retried_without_repeating_it(browser_factory, identity, lang, logs):
+    b = browser_factory(None)
+    b.get("/")
+    b.post("/start", {"entry": "status", "lang": lang})
+    r = b.post("/ticket", {"ticket": "WRNG-2222-3333"})
+    assert 'data-view="status_result"' in r.text and 'name="ticket"' in r.text
+    assert {"ja": "見つかりませんでした", "zh": "没有找到这个编号"}[lang] in r.text
+    assert "WRNG" not in r.text and "WRNG" not in logs.getvalue()
+    r = b.post("/ticket", {"ticket": "WRNG-4444-5555"})  # same session
+    assert 'name="ticket"' in r.text
+
+
+@pytest.mark.parametrize("lang", ["ja", "zh"])
+def test_failed_lookup_is_not_shown_as_unknown_number(browser_factory, identity, lang):
+    b = browser_factory(None)
+
+    async def broken(ticket_id: str) -> str | None:
+        raise OSError("db down")
+
+    b.c.app.state.storage.status_lookup.status = broken
+    b.get("/")
+    b.post("/start", {"entry": "status", "lang": lang})
+    r = b.post("/ticket", {"ticket": "WRNG-2222-3333"})
+    assert 'name="ticket"' in r.text and "WRNG" not in r.text and "見つかり" not in r.text
+    assert {"ja": "現在、進捗を確認できません", "zh": "暂时无法查询进度"}[lang] in r.text
+
+
+@pytest.mark.parametrize("state", [State.CATEGORIZE, State.ANONYMIZE, State.SUBMIT])
+def test_second_submit_while_processing_shows_processing(browser_factory, identity, state):
+    b = browser_factory(opinion_llm())
+    start(b, "opinion")
+    b.post("/message", {"text": RAW})
+    st = b.c.app.state.sessions.attachment(b.c.cookies["pheni_sid"])
+    st.state, st.busy = state, True  # the first request is still running
+    token = b.csrf
+    r = b.post("/message", {"text": RAW2})
+    assert 'data-view="processing"' in r.text and RAW2 in _textarea(r.text)
+    for data in ({"text": RAW2, "csrf": "bad"}, {"action": "nope", "csrf": token}):
+        r = b.post("/confirm" if "action" in data else "/message", data)
+        assert 'data-view="processing"' in r.text
+    assert 'data-view="processing"' in b.get("/").text
 
 
 def test_input_errors_are_shown_and_logged_as_codes_only(browser_factory, identity, logs):

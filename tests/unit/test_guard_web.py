@@ -179,6 +179,21 @@ def test_session_rate_limit(make):
     assert view_of(r.text) == "confirm_summary"
 
 
+def test_ticket_retries_are_rate_limited(make):
+    clock = Clock()
+    b, _, _ = make(None, clock=clock, rate=RateLimits(per_session_seconds_between_messages=3))
+    start(b, "status")
+    number = "WRNG-2222-3333"
+    r = b.post("/ticket", {"ticket": number})
+    assert view_of(r.text) == "status_result" and "見つかりませんでした" in r.text
+    clock.t += 1
+    r = b.post("/ticket", {"ticket": number})
+    assert r.status_code == 429 and "少し間をあけて" in r.text and "WRNG" not in r.text
+    clock.t += 3
+    r = b.post("/ticket", {"ticket": number})
+    assert r.status_code == 200 and view_of(r.text) == "status_result"
+
+
 # ---------------------------------------------------------------- concurrency
 
 

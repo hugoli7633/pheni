@@ -9,10 +9,21 @@
   <fieldset>
     <legend>{{ t.static_form.category_legend }}</legend>
     {% for c in categories %}
-    <label class="radio"><input type="radio" name="category" value="{{ c.id }}" required{% if reply.category == c.id %} checked{% endif %}> {{ c.label }}</label>
+    <label class="radio"><input type="radio" name="category" value="{{ c.id }}" required{% if (draft_category or reply.category) == c.id %} checked{% endif %}> {{ c.label }}</label>
     {% endfor %}
   </fieldset>
   {% endif %}
   <button type="submit" class="primary">{{ t.static_form.next }}</button>
 </form>
+{% if written %}
+{# For reference only: never prefilled into the summary, so the raw text is
+   not submitted by accident. #}
+<details class="written">
+  <summary>{{ t.static_form.written_heading }}</summary>
+  <p class="hint">{{ t.static_form.written_hint }}</p>
+  <ul>
+  {% for text in written %}<li>{{ text }}</li>{% endfor %}
+  </ul>
+</details>
+{% endif %}
 {% include "_abandon.html" %}

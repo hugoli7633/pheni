@@ -1,0 +1,6 @@
+{# Text the member typed that was not accepted, to copy. This response only. #}
+{% if draft %}
+<label for="draft">{{ t.busy.draft_label }}</label>
+<textarea id="draft" rows="6" readonly>{{ draft }}</textarea>
+<p class="hint">{{ t.busy.draft_hint }}</p>
+{% endif %}

@@ -1,5 +1,5 @@
 <h1>{{ t.confirm.heading }}</h1>
-<p>{{ t.confirm.intro_public_feedback if reply.public_feedback else t.confirm.intro }}</p>
+<p>{{ t.confirm.intro_public_feedback if reply.public_feedback else t.confirm.intro_feedback if flow == "feedback" else t.confirm.intro }}</p>
 {% set category_label %}{% for c in categories %}{% if c.id == reply.category %}{{ c.label }}{% endif %}{% endfor %}{% endset %}
 {% if reply.maternity_summary %}
 {# Pregnancy / maternity choice (app/task/maternity.py). Both texts are shown in
@@ -53,6 +53,13 @@
   {% include "_busy.html" %}
 </form>
 {% endif %}
+{% if reply.degraded %}
+{# The member wrote this text: back to the form to edit it, no note, no limit. #}
+<form method="post" action="/confirm" hx-post="/confirm" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
+  <button type="submit" name="action" value="revise">{{ t.confirm.rewrite }}</button>
+</form>
+{% else %}
 <form method="post" action="/confirm" hx-post="/confirm" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button, find textarea">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
   <fieldset>
@@ -68,6 +75,7 @@
     {% endif %}
   </fieldset>
 </form>
+{% endif %}
 <form method="post" action="/confirm" hx-post="/confirm" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
   <button type="submit" name="action" value="abandon" class="secondary">{{ t.confirm.abandon }}</button>

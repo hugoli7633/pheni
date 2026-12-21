@@ -72,7 +72,7 @@ from app.task import (
     View,
     build_engine,
 )
-from app.task.machine import ROLE_ASSISTANT, ROLE_MEMBER
+from app.task.machine import ROLE_ASSISTANT, ROLE_MEMBER, ROLE_REVISION
 from app.task.session_store import InMemorySessionStore
 from app.version import UNKNOWN, app_version, resolve_commit_hash, short
 from app.web import announcements
@@ -158,6 +158,18 @@ def _feedback_issues_url(settings: Settings) -> str | None:
     if source and source.startswith(prefix):
         return issue_list_url(source[len(prefix) :])
     return None
+
+
+def _view_of(reply: Reply) -> str:
+    """The page for a session's state: while a request of this session is still
+    being processed (reload, second submit), a page that says so."""
+    if (
+        reply.processing
+        or reply.state in (State.CATEGORIZE, State.SUBMIT)
+        or (reply.state == State.ANONYMIZE and not reply.degraded)
+    ):
+        return "processing"
+    return reply.view.value
 
 
 class _BadForm(Exception):
@@ -374,6 +386,7 @@ def create_app(
         status: int = 200,
         cookie: Callable[[Response], None] | None = None,
         draft: str | None = None,
+        draft_category: str | None = None,
         service_status: str | None = None,
         show_guide: bool = False,
     ) -> Response:
@@ -384,6 +397,14 @@ def create_app(
                     (m.role, m.text)
                     for m in store.messages(sid)
                     if m.role in (ROLE_MEMBER, ROLE_ASSISTANT)
+                ]
+        # Degraded: what the member wrote so far, to look at while writing the
+        # summary (never prefilled into it).
+        written: list[str] = []
+        if sid is not None and view == View.STATIC_FORM.value:
+            with contextlib.suppress(SessionNotFound):
+                written = [
+                    m.text for m in store.messages(sid) if m.role in (ROLE_MEMBER, ROLE_REVISION)
                 ]
         lang = engine.pick_lang(lang)
         ctx = {
@@ -397,8 +418,10 @@ def create_app(
             "error": error,
             "notice": notice,
             "transcript": transcript,
+            "written": written,
             # Text the member typed, given back after a guard rejection.
             "draft": draft,
+            "draft_category": draft_category,
             "service_status": service_status,
             # "How it works / your data" dialog over the entry choice: once
             # right after the access code, or when the member asks (?guide=1).
@@ -442,30 +465,34 @@ def create_app(
         )
 
     def render_reply(
-        request: Request, sid: str, reply: Reply, *, show_guide: bool = False
+        request: Request,
+        sid: str,
+        reply: Reply,
+        *,
+        show_guide: bool = False,
+        notice_code: str | None = None,
+        form: FormData | None = None,
     ) -> Response:
-        view = reply.view.value
-        # Reloaded while another request of this session is mid-LLM-call.
-        if reply.state in (State.CATEGORIZE, State.SUBMIT) or (
-            reply.state == State.ANONYMIZE and not reply.degraded
-        ):
-            view = "processing"
+        """``notice_code``: a guard notice (paused / read-only) for the entry
+        choice. ``form``: the form just posted, given back with an error."""
         error = errors(reply.lang).get(reply.error.value) if reply.error else None
         if reply.state == State.START:
             # Admitted, entry not chosen yet: the page follows the language
             # switch; /start gives the session the language shown.
+            lang = request_lang(request)
             return render(
                 request,
-                view,
-                lang=request_lang(request),
+                reply.view.value,
+                lang=lang,
                 sid=sid,
                 reply=reply,
+                notice=errors(lang).get(notice_code) if notice_code else None,
                 show_guide=show_guide,
             )
         if reply.ended:
             return render(
                 request,
-                view,
+                reply.view.value,
                 lang=reply.lang,
                 reply=reply,
                 error=error,
@@ -474,8 +501,17 @@ def create_app(
         # The model judged the last message unrelated: say it is not answered
         # here, above the next question (a fixed text, not model output).
         notice = off_topic_text(reply.lang, "llm_notice") if reply.off_topic else None
+        given_back = form if form is not None and reply.error else None
         return render(
-            request, view, lang=reply.lang, sid=sid, reply=reply, error=error, notice=notice
+            request,
+            _view_of(reply),
+            lang=reply.lang,
+            sid=sid,
+            reply=reply,
+            error=error,
+            notice=notice,
+            draft=typed_text(given_back) if given_back is not None else None,
+            draft_category=field_str(given_back, "category") if given_back is not None else None,
         )
 
     def expired(request: Request) -> Response:
@@ -553,12 +589,13 @@ def create_app(
                 reply = engine.view(sid)
                 return render(
                     request,
-                    reply.view.value,
+                    _view_of(reply),
                     lang=reply.lang,
                     sid=sid,
                     reply=reply,
                     error=with_back(message, lang, reply),
                     draft=draft,
+                    draft_category=field_str(form, "category") if draft else None,
                     status=decision.status_code,
                 )
         return render_start(
@@ -622,7 +659,7 @@ def create_app(
                 reply = engine.view(sid)
                 return render(
                     request,
-                    reply.view.value,
+                    _view_of(reply),
                     lang=reply.lang,
                     sid=sid,
                     reply=reply,
@@ -634,7 +671,7 @@ def create_app(
                 reply = engine.view(sid)
                 return render(
                     request,
-                    reply.view.value,
+                    _view_of(reply),
                     lang=reply.lang,
                     sid=sid,
                     reply=reply,
@@ -656,7 +693,7 @@ def create_app(
             return expired(request)
         if reply.ended and harness is not None:
             harness.forget_session(sid)
-        return render_reply(request, sid, reply)
+        return render_reply(request, sid, reply, form=form)
 
     # ------------------------------------------------------------ routes
 
@@ -679,7 +716,9 @@ def create_app(
             reply = engine.view(sid)
         except SessionNotFound:
             return expired(request)
-        return render_reply(request, sid, reply, show_guide=show_guide)
+        return render_reply(
+            request, sid, reply, show_guide=show_guide, notice_code=decision.notice_code
+        )
 
     @app.post("/start")
     async def start(request: Request) -> Response:
@@ -757,7 +796,13 @@ def create_app(
         # Admitted: the entry choice with the usage / data notice on top, this
         # once (a reload or the close button is a plain GET / without it).
         response = render(
-            request, reply.view.value, lang=lang, sid=sid, reply=reply, show_guide=True
+            request,
+            reply.view.value,
+            lang=lang,
+            sid=sid,
+            reply=reply,
+            notice=errors(lang).get(decision.notice_code) if decision.notice_code else None,
+            show_guide=True,
         )
         set_session_cookie(response, sid, secure=secure)
         return response

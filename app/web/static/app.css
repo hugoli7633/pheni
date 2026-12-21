@@ -129,6 +129,10 @@ label.variant:not(:has(input:checked)) .summary { color: var(--muted); }
 }
 .save-notice { margin-bottom: 0; }
 .abandon { margin-top: 2rem; border-top: 1px solid var(--border); padding-top: .5rem; }
+.written { margin-top: 1.5rem; }
+.written summary { cursor: pointer; min-height: 44px; padding: .5rem 0; color: var(--accent); }
+.written ul { list-style: none; padding: 0; margin: 0; }
+.written li { background: var(--bubble-member); border-radius: .75rem; padding: .6rem .9rem; margin: .6rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .htmx-indicator { display: none; }
 .htmx-request .htmx-indicator, .htmx-request.htmx-indicator { display: block; }
 .busy { color: var(--muted); }
