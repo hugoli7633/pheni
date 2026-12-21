@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import re
+from pathlib import Path
 
 import pytest
 
+from app.config import Settings
 from app.storage.submit_hook import TICKET_DB_NAME
 from app.storage.tickets import TicketIndex
 from cli.main import main
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
 TICKET_IDS = [
     "AAAA-0000-0001",
     "BBBB-0000-0002",
@@ -79,6 +82,30 @@ def test_both_languages_present(data_dir, tmp_path):
     assert ja_pos < zh_pos  # Japanese section first, then Chinese
     assert "データの取り扱いについて" in text
     assert "数据的处理方式" in text
+
+
+def test_data_handling_states_the_exceptions_in_both_languages(data_dir, tmp_path):
+    out = tmp_path / "report.md"
+    assert main(_argv(data_dir, out)) == 0
+    text = out.read_text(encoding="utf-8")
+    ja, zh = text.split("## データの取り扱いについて")[1].split("## 数据的处理方式")
+    # Published feedback is public and not encrypted; a summary the member
+    # wrote in degraded mode is not anonymised automatically.
+    assert "2026年12月" in ja and "暗号化せずに GitHub の公開 issue" in ja
+    assert "自動の匿名化は行われません" in ja
+    assert "2026 年 12 月" in zh and "不加密，作为 GitHub 的公开 issue" in zh
+    assert "不经过自动匿名化" in zh
+    # The same word for the number as the pages use.
+    assert "票号" not in text and "票號" not in text
+    assert "受付番号" in ja and "受理编号" in zh
+
+
+def test_member_guide_states_the_real_timeouts():
+    s = Settings()
+    idle, longest = int(s.session_idle_ttl_s // 60), int(s.session_max_age_s // 60)
+    guide = (REPO_ROOT / "docs" / "for-members.md").read_text(encoding="utf-8")
+    assert f"最後の送信から{idle}分間" in guide and f"開始から{longest}分" in guide
+    assert f"距上次提交{idle}分钟" in guide and f"从开始起满{longest}分钟" in guide
 
 
 def test_no_ticket_id_hash_or_fine_dates(data_dir, tmp_path):
