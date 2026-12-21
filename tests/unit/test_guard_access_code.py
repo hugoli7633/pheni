@@ -390,6 +390,36 @@ def test_cli_set_refuses_short_code_and_has_no_code_argument(tmp_path, monkeypat
     assert not (tmp_path / ACCESS_FILE).exists()
 
 
+def test_cli_refuses_without_a_data_dir(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PHENI_DATA_DIR", raising=False)
+    monkeypatch.setattr("sys.stdin", _Stdin(CODE + "\n"))
+    for cmd in ("set", "show"):
+        assert main([cmd]) == 2
+        out = capsys.readouterr()
+        assert "--data-dir" in out.err and "access code: set" not in out.out
+    assert main(["generate"]) == 0  # touches no file: needs no directory
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_cli_prints_the_file_it_works_on(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PHENI_DATA_DIR", str(tmp_path / "env"))
+    (tmp_path / "env").mkdir()
+    monkeypatch.setattr("sys.stdin", _Stdin(CODE + "\n"))
+    assert main(["set"]) == 0
+    path = (tmp_path / "env").resolve() / ACCESS_FILE
+    out = capsys.readouterr()
+    assert f"written: {path}" in out.out and "does not exist" not in out.err
+    assert main(["show"]) == 0
+    assert f"file: {path}" in capsys.readouterr().out
+    # --data-dir wins over the environment; ~ is expanded.
+    monkeypatch.setattr("sys.stdin", _Stdin(CODE + "\n"))
+    assert main(["--data-dir=~/new", "set"]) == 0
+    out = capsys.readouterr()
+    assert (tmp_path / "new" / ACCESS_FILE).exists() and "does not exist yet" in out.err
+
+
 def test_cli_show_and_generate(tmp_path, capsys):
     assert main(["--data-dir", str(tmp_path), "show"]) == 1
     assert "not set" in capsys.readouterr().out

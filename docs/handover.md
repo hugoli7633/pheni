@@ -296,15 +296,18 @@ ISO 8601 带时区、`text_ja` / `text_zh`）。应用加载它的文件变化�
 文件缺失或格式错误都视为正常模式（fail safe）。用 CLI 原子修改：
 
 ```sh
-uv run python -m app.guard.control show
-uv run python -m app.guard.control set maintenance on
-uv run python -m app.guard.control set read_only off          # 只读：只能查票号
-uv run python -m app.guard.control set pause_new_sessions on  # 暂停新会话
-uv run python -m app.guard.control reset                      # 全部关闭（正常模式）
+uv run python -m app.guard.control --data-dir ~/.local/share/pheni show
+uv run python -m app.guard.control --data-dir ~/.local/share/pheni set maintenance on
+uv run python -m app.guard.control --data-dir ~/.local/share/pheni set read_only off          # 只读：只能查票号
+uv run python -m app.guard.control --data-dir ~/.local/share/pheni set pause_new_sessions on  # 暂停新会话
+uv run python -m app.guard.control --data-dir ~/.local/share/pheni reset                      # 全部关闭（正常模式）
 ```
 
-`--data-dir` 可覆盖 `PHENI_DATA_DIR`（默认 `data`）。限流、预算等数值在
-`config/limits.yaml`，每项都可用环境变量 `PHENI_LIMIT_<SECTION>_<KEY>` 覆盖。
+`--data-dir` 写在子命令前面，必须是应用正在用的目录，即 `~/.config/pheni/pheni.env`
+里的 `PHENI_DATA_DIR`（上面是默认安装的位置）。不写 `--data-dir`、终端里也没有
+`PHENI_DATA_DIR` 时，命令拒绝执行。命令会打印实际读写的文件路径，请核对。
+
+限流、预算等数值在 `config/limits.yaml`，每项都可用环境变量 `PHENI_LIMIT_<SECTION>_<KEY>` 覆盖。
 
 ### 4.5 查看状态
 
@@ -345,9 +348,10 @@ launchctl kickstart -k gui/$(id -u)/com.pheni.llm   # 只在模型异常时才�
 
 ```sh
 uv run python -m app.guard.access_code generate   # 随机生成一个好念的码，只在你自己的终端打印一次
-uv run python -m app.guard.access_code set        # 隐藏输入新码（两次）；也可从 stdin 读，绝不从命令行参数读
-uv run python -m app.guard.access_code set --grace-hours 0   # 旧码立即失效（默认旧码再有效 24 小时）
-uv run python -m app.guard.access_code show       # 只显示：是否已设置、设置时间、旧码宽限期状态
+# --data-dir 与 4.4 相同：应用正在用的目录；命令会打印实际写入的文件路径，请核对。
+uv run python -m app.guard.access_code --data-dir ~/.local/share/pheni set   # 隐藏输入新码（两次）；也可从 stdin 读，绝不从命令行参数读
+uv run python -m app.guard.access_code --data-dir ~/.local/share/pheni set --grace-hours 0   # 旧码立即失效（默认旧码再有效 24 小时）
+uv run python -m app.guard.access_code --data-dir ~/.local/share/pheni show  # 只显示：文件位置、是否已设置、设置时间、旧码宽限期状态
 ```
 
 应用在 5 秒内自动读到新文件，无需重启。输入时不区分大小写、全角半角，空格和
