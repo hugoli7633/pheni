@@ -2,7 +2,7 @@
 
 | Dir | Contents | Phase |
 |---|---|---|
-| `caddy/` | `Caddyfile` (no access log) + static bilingual `maintenance.html` / `maintenance_info.html` | P2 |
+| `caddy/` | `Caddyfile` (no access log) + static bilingual `maintenance.html` | P2 |
 | `macos/` | launchd LaunchAgents + wrappers + install/uninstall, Tailscale Funnel notes ([funnel.md](macos/funnel.md)), go-live [checklist](macos/checklist.md) | P1/P2 |
 | `linux/` | systemd unit / docker compose | P2 |
 
@@ -48,11 +48,59 @@ rm "${PHENI_DATA_DIR:-/srv/pheni/data}/maintenance.flag"
 
 No Caddy restart is needed: the flag is checked on every request.
 
-### Recovery time and contact
+### Extra text on the maintenance page
 
-Edit `deploy/caddy/maintenance_info.html` (a small file injected into the page on
-every request). Fill in the two dashed `.placeholder` blocks: the expected recovery
-time and the alternative contact. No restart needed either.
+Without any setup the page says only "under maintenance, please try again
+later" (Japanese and Chinese). To add something, e.g. the expected recovery
+time, write a small HTML fragment into the data dir, never into the repository:
+
+```sh
+mkdir -p "$PHENI_DATA_DIR/maintenance"
+cat > "$PHENI_DATA_DIR/maintenance/maintenance_info.html" <<'EOF'
+<dl>
+  <dt><span lang="ja">復旧予定</span> · <span lang="zh">预计恢复时间</span></dt>
+  <dd>6/1 4:00</dd>
+</dl>
+EOF
+rm "$PHENI_DATA_DIR/maintenance/maintenance_info.html"   # back to the default
+```
+
+It is read on every request (no restart) and shown to everyone, so keep names
+and other private details out of it. It is inserted as is: template syntax in
+it does nothing. Caddy serves files from `PHENI_CADDY_ROOT` only and the page can
+read only `$PHENI_DATA_DIR/maintenance/`; the outbox, ticket index, feedback
+queue and logs are out of reach (`tests/unit/test_caddy_config.py` checks this
+against a live Caddy).
+
+### Upgrading a running server to 0.1.8
+
+Before 0.1.8 this text and the announcements were edited in the repository. If
+that was done on the server, `git pull --ff-only` stops on the edited files, so
+move the edits to the data dir first:
+
+```sh
+# In the repo on the server, before the pull. PHENI_DATA_DIR as in the env file:
+export PHENI_DATA_DIR=$HOME/.local/share/pheni
+git status --short deploy/caddy config        # nothing listed: skip to the pull
+
+# deploy/caddy/maintenance_info.html listed (delete unfilled example lines from the copy):
+mkdir -p "$PHENI_DATA_DIR/maintenance"
+cp -n deploy/caddy/maintenance_info.html "$PHENI_DATA_DIR/maintenance/"
+git restore deploy/caddy/maintenance_info.html
+
+# config/announcements.yaml listed:
+cp -n config/announcements.yaml "$PHENI_DATA_DIR/announcements.yaml"
+git restore config/announcements.yaml
+
+# Any other file listed: keep a copy outside the repo before restoring it.
+
+git pull --ff-only && uv sync --frozen        # then set PHENI_COMMIT_SHA in the env file
+launchctl kickstart -k gui/$(id -u)/com.pheni.app
+launchctl kickstart -k gui/$(id -u)/com.pheni.caddy     # the Caddyfile changed
+```
+
+Check: `touch "$PHENI_DATA_DIR/maintenance.flag"`, then `curl -si
+http://127.0.0.1:8088/` shows `503` and the expected text; remove the flag again.
 
 ### Environment variables read by the Caddyfile
 
@@ -61,8 +109,8 @@ time and the alternative contact. No restart needed either.
 | `PHENI_HTTP_PORT` | `8088` | port Caddy listens on (8080 is taken by the local LLM proxy on dev machines) |
 | `PHENI_HTTP_BIND` | `127.0.0.1` | address Caddy listens on. Loopback only by default: on the Mac mini Tailscale Funnel is the only inbound door and the LAN must not reach the app over plain HTTP (`deploy/macos/run-caddy.sh` sets it explicitly). Set `0.0.0.0` where Caddy must be reachable from other hosts (e.g. a container on Linux), or `:` for all interfaces (IPv4+IPv6), exactly what omitting `bind` would do |
 | `PHENI_APP_UPSTREAM` | `127.0.0.1:8000` | app to reverse-proxy to |
-| `PHENI_DATA_DIR` | `/srv/pheni/data` | directory holding `maintenance.flag` |
-| `PHENI_CADDY_ROOT` | `/srv/pheni/deploy/caddy` | directory with the maintenance pages |
+| `PHENI_DATA_DIR` | `/srv/pheni/data` | directory holding `maintenance.flag` and the optional `maintenance/maintenance_info.html` |
+| `PHENI_CADDY_ROOT` | `/srv/pheni/deploy/caddy` | directory with the maintenance page |
 | `PHENI_COMMIT_SHA` | unset | shown in the maintenance page footer |
 
 ### Checking the config

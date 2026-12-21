@@ -42,12 +42,20 @@
 	}
 
 	# Flag present: serve the static maintenance page for EVERY path, 503.
-	# `templates` fills in the {{ include ... }} placeholders, `file_server`
-	# serves the file and forces the status to 503.
+	# `templates` fills in the {{ ... }} placeholders, `file_server` serves the
+	# file and forces the status to 503.
+	#
+	# Two roots on purpose: files are served from PHENI_CADDY_ROOT only, and
+	# every path is rewritten to /maintenance.html, so no request can name a
+	# file in the data dir. The page itself may read files below the templates
+	# root, which is the `maintenance` subdirectory and not the data dir: the
+	# outbox, ticket index, feedback queue and logs are outside of it.
 	handle @flagged {
 		root * {$PHENI_CADDY_ROOT:/srv/pheni/deploy/caddy}
 		rewrite * /maintenance.html
-		templates
+		templates {
+			root {$PHENI_DATA_DIR:/srv/pheni/data}/maintenance
+		}
 		file_server {
 			status 503
 		}
@@ -80,7 +88,9 @@
 	handle_errors 502 503 504 {
 		root * {$PHENI_CADDY_ROOT:/srv/pheni/deploy/caddy}
 		rewrite * /maintenance.html
-		templates
+		templates {
+			root {$PHENI_DATA_DIR:/srv/pheni/data}/maintenance
+		}
 		file_server {
 			status 503
 		}

@@ -2,6 +2,9 @@
 # Loaded by app/web/announcements.py, which re-reads this file automatically
 # when it changes (at most once per 10 s). Keep the list empty for no banner.
 #
+# This is the default. On a server, do not edit it: put a file of the same form
+# at $PHENI_DATA_DIR/announcements.yaml, which replaces this one while it exists.
+#
 # Each item needs:
 #   id                  unique slug, [a-z0-9_-], e.g. maintenance-2026-01
 #   level               info | warning | critical (critical uses role="alert")

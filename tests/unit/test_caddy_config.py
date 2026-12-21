@@ -5,6 +5,7 @@ tests/privacy)."""
 
 from __future__ import annotations
 
+import http.client
 import http.server
 import json
 import os
@@ -116,10 +117,130 @@ def test_maintenance_page_is_self_contained_and_bilingual() -> None:
     assert "<style" in html  # inline CSS
     assert 'name="viewport"' in html  # mobile friendly
     assert 'lang="ja"' in html and 'lang="zh"' in html  # bilingual on one page
-    assert '{{ include "maintenance_info.html" }}' in html  # recovery info from a small file
-    info = (CADDY_DIR / "maintenance_info.html").read_text(encoding="utf-8")
-    assert info.strip()
-    assert "<script" not in info
+    # Extra text is optional and inserted raw, never run as a template.
+    assert (
+        '{{ if fileExists "maintenance_info.html" }}{{ readFile "maintenance_info.html" }}' in html
+    )
+    assert "include" not in html
+
+
+def test_default_maintenance_text_needs_no_editing() -> None:
+    html = (CADDY_DIR / "maintenance.html").read_text(encoding="utf-8")
+    body = html.split("<body>", 1)[1]
+    assert "メンテナンス中です。しばらくしてからもう一度お越しください。" in body
+    assert "维护中，请稍后再试。" in body
+    assert not re.search(r"@|mailto:|https?://|example|placeholder|問い合わせ|联系", body)
+    # Nothing left in the repository that would have to be edited on the server.
+    assert not (CADDY_DIR / "maintenance_info.html").exists()
+
+
+def test_templates_read_only_the_maintenance_subdirectory() -> None:
+    lines = [line for line in _directive_lines() if line]
+    roots = [lines[i + 1] for i, line in enumerate(lines) if line.startswith("templates")]
+    assert roots == ["root {$PHENI_DATA_DIR:/srv/pheni/data}/maintenance"] * 2
+    # Requests are only ever served from the page directory (the other `root`
+    # is the flag matcher's, which serves nothing).
+    served = [line for line in lines if line.startswith("root *")]
+    assert served == ["root * {$PHENI_CADDY_ROOT:/srv/pheni/deploy/caddy}"] * 2
+
+
+@pytest.mark.skipif(
+    shutil.which("caddy") is None,
+    reason="caddy binary not on PATH; see deploy/README.md for the validate command",
+)
+@pytest.mark.parametrize("flagged", [True, False], ids=["flag", "app-down"])
+def test_live_maintenance_page_custom_text_and_no_data_dir_access(
+    tmp_path: Path, flagged: bool
+) -> None:
+    """The real Caddyfile with the app not running, with and without the flag."""
+    caddy = shutil.which("caddy")
+    assert caddy is not None
+    data = tmp_path / "data"
+    marker = "DATA-DIR-MARKER"
+    private = [
+        "outbox/0123.age",
+        "tickets.sqlite3",
+        "feedback-issues/1.json",
+        "logs/app.log",
+        "access_code.json",
+        "control.json",
+        "announcements.yaml",
+    ]
+    for name in private:
+        (data / name).parent.mkdir(parents=True, exist_ok=True)
+        (data / name).write_text(marker, encoding="utf-8")
+    if flagged:
+        (data / "maintenance.flag").write_text(marker, encoding="utf-8")
+    with socket.socket() as a, socket.socket() as b:
+        a.bind(("127.0.0.1", 0))
+        b.bind(("127.0.0.1", 0))
+        port, dead_port = a.getsockname()[1], b.getsockname()[1]
+    proc = subprocess.Popen(  # noqa: S603
+        [caddy, "run", "--config", str(CADDYFILE), "--adapter", "caddyfile"],
+        env={
+            **os.environ,
+            "PHENI_DATA_DIR": str(data),
+            "PHENI_CADDY_ROOT": str(CADDY_DIR),
+            "PHENI_APP_UPSTREAM": f"127.0.0.1:{dead_port}",
+            "PHENI_HTTP_PORT": str(port),
+        },
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    def get(path: str) -> tuple[int, str]:
+        # http.client sends the path as written: no client-side normalisation.
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", path)
+            resp = conn.getresponse()
+            return resp.status, resp.read().decode("utf-8")
+        finally:
+            conn.close()
+
+    default = "维护中，请稍后再试。"
+    try:
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                status, body = get("/")
+                break
+            except OSError:
+                assert time.monotonic() < deadline, "caddy did not come up in time"
+                time.sleep(0.2)
+        # No maintenance/ directory at all: the default page.
+        assert status == 503 and default in body
+
+        # The custom text, with and without the file, no restart. Template
+        # syntax in it stays text: it cannot pull in another file.
+        info = data / "maintenance" / "maintenance_info.html"
+        info.parent.mkdir()
+        assert default in get("/")[1]
+        raw = '<p>復旧予定 / 预计恢复 4:00</p>{{ readFile "../tickets.sqlite3" }}'
+        info.write_text(raw, encoding="utf-8")
+        status, body = get("/")
+        assert status == 503 and default in body and raw in body
+
+        names = [*private, "maintenance.flag", "maintenance/maintenance_info.html"]
+        paths = [f"{prefix}{name}" for name in names for prefix in ("/", "/../", "/data/")]
+        paths += [f"/..%2f{name}" for name in names] + [f"/%2e%2e/{name}" for name in names]
+        paths += [f"/maintenance/../../{name}" for name in names]
+        paths += [f"/maintenance.html?file={name}" for name in names]
+        for path in paths:
+            status, answer = get(path)
+            assert marker not in answer, path
+            # The same page for every path, so nothing even shows which exist
+            # (Caddy may refuse a malformed path outright).
+            assert (status == 503 and answer == body) or status in {400, 308}, (path, status)
+
+        info.unlink()
+        assert raw not in get("/")[1]
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
 
 
 @pytest.mark.skipif(
