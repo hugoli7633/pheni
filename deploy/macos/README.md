@@ -3,7 +3,7 @@
 Everything here runs as a **per-user LaunchAgent** (`gui/$UID`, no sudo) on the
 Mac mini: the local model (llama.cpp `llama-server`), the app and Caddy are
 supervised by launchd and restarted when they exit; Caddy is exposed through
-Tailscale Funnel. A fourth, periodic job (`com.pheni.upload`) moves the
+Tailscale Funnel. A fourth job (`com.pheni.upload`), once a day, moves the
 encrypted outbox to the representative's Google Drive with rclone. The model runs natively on the host (Metal GPU, PROJECT_SPEC
 §9); the app only needs `PHENI_LLM_BASE_URL` pointing at it, so another
 OpenAI-compatible runtime can replace `com.pheni.llm` without code changes.
@@ -15,7 +15,7 @@ OpenAI-compatible runtime can replace `com.pheni.llm` without code changes.
 | `com.pheni.app.plist.template` | LaunchAgent for `uv run python -m app` (via `run-app.sh`) |
 | `com.pheni.caddy.plist.template` | LaunchAgent for Caddy (via `run-caddy.sh`) |
 | `com.pheni.llm.plist.template` | LaunchAgent for llama.cpp `llama-server` (via `run-llm.sh`) |
-| `com.pheni.upload.plist.template` | periodic LaunchAgent (every 300 s) that moves `outbox/*.age` to Google Drive (via `run-upload.sh`) |
+| `com.pheni.upload.plist.template` | daily LaunchAgent (04:00) that moves `outbox/*.age` to Google Drive (via `run-upload.sh`) |
 | `run-app.sh` / `run-caddy.sh` / `run-llm.sh` / `run-upload.sh` | wrappers that source the 0600 env file (launchd cannot) and exec the service |
 | `install.sh` | render plists into `~/Library/LaunchAgents`, create the data dir (0700), `launchctl bootstrap` — idempotent, `--dry-run` supported, never sudo |
 | `uninstall.sh` | `launchctl bootout` + remove plists (data dir and model file kept) |
@@ -103,17 +103,29 @@ llama-server -m "$PHENI_LLM_MODEL_PATH" -a "$PHENI_LLM_MODEL" \
 PROJECT_SPEC §2 / §6: encrypted summary (age) → rclone → the representative's
 personal Google Drive. The app only writes `$PHENI_DATA_DIR/outbox/*.age`
 (atomically: a `.tmp` file renamed into place) and makes no network call for
-this; a separate launchd job, every 300 s and once at load, runs
+this; a separate launchd job, once a day at 04:00 and once at load, runs
 `run-upload.sh`:
 
 ```sh
 "${PHENI_RCLONE:-rclone}" move "$PHENI_DATA_DIR/outbox" "${PHENI_RCLONE_REMOTE:-gdrive:pheni-outbox}" \
-  --include '*.age' --min-age 10s -q --stats 0 --retries 3
+  --include '*.age' --min-age 24h -q --stats 0 --retries 3
 ```
 
+- **Whole days only.** For stronger anonymity the app sets each file's time to
+  00:00 JST of the opinion's date, and `--min-age 24h` takes only days that are
+  over. The representative sees an opinion the next day at the latest; an
+  opinion not uploaded yet is lost if the Mac's disk fails that day.
+- **Asleep or switched off at 04:00**: launchd runs the job on wake-up; after a
+  shutdown it runs at the next login (`RunAtLoad`). Either way it uploads what
+  the 04:00 run would have.
+- **Time zone**: launchd uses the system time zone, so the Mac must be set to
+  Japan time (`date +%z` prints `+0900`).
+
 - `rclone move` deletes a local file only after its upload is verified. A
-  failed run (network down, token expired) leaves the files in the outbox and
-  the next run retries them: **the outbox is the retry queue**. A missing
+  failed run (network down, token expired) leaves the files in the outbox:
+  **the outbox is the retry queue**. The script tries up to 6 times, 10 minutes
+  apart (`PHENI_UPLOAD_RETRY_WAIT_S`), then leaves the rest for the next day's
+  run and exits 1 (`last exit code` in `launchctl print`). A missing
   outbox dir (nothing submitted yet) exits 0 quietly.
 - Only ciphertext leaves the machine. The env file is sourced *without*
   exporting, so rclone sees no app setting; the job never prints env values
@@ -165,8 +177,51 @@ rclone config reconnect gdrive:          # re-authorise with the new client
 and check `launchctl print gui/$(id -u)/com.pheni.upload` / `logs/upload.log`
 after the next run. See rclone's "Making your own client_id" docs.
 
-Manual run (e.g. before an uninstall): `launchctl kickstart
-gui/$(id -u)/com.pheni.upload`.
+### Uploading by hand
+
+```sh
+deploy/macos/run-upload.sh --now    # everything in the outbox, today included
+```
+
+One attempt, errors on the terminal. If `rclone` is not on `PATH`, prefix it
+with `PHENI_RCLONE=$HOME/.local/bin/rclone`. Use it before an uninstall, a disk
+or machine change, or for the go-live round trip; in normal operation leave it
+to the daily job. `launchctl kickstart gui/$(id -u)/com.pheni.upload` only
+starts the daily job early: completed days, not today's opinions.
+
+### Upgrading a running Mac to the daily upload (0.1.7)
+
+No `install.sh` re-run: update the checkout, restart the app, then change the
+schedule in the installed plist and reload that one job.
+
+```sh
+# 1. In the repo: git pull --ff-only && uv sync --frozen, set PHENI_COMMIT_SHA
+#    in the env file, then restart the app and Caddy:
+launchctl kickstart -k gui/$(id -u)/com.pheni.app
+launchctl kickstart -k gui/$(id -u)/com.pheni.caddy
+
+# 2. Every 300 s -> daily at 04:00 (paths in the plist stay as they are):
+P=~/Library/LaunchAgents/com.pheni.upload.plist
+cp "$P" ~/com.pheni.upload.plist.bak
+plutil -remove StartInterval "$P"
+plutil -insert StartCalendarInterval -json '{"Hour":4,"Minute":0}' "$P"
+plutil -lint "$P"
+
+# 3. Reload the job:
+launchctl bootout gui/$(id -u)/com.pheni.upload
+while launchctl print gui/$(id -u)/com.pheni.upload >/dev/null 2>&1; do sleep 1; done
+launchctl bootstrap gui/$(id -u) "$P"
+
+# 4. Check:
+launchctl print gui/$(id -u)/com.pheni.upload | grep -E '"Hour"|"Minute"|last exit code'
+date +%z                                      # +0900
+ls -lT "${PHENI_DATA_DIR:-$HOME/.local/share/pheni}/outbox"
+```
+
+`.age` files still in the outbox need no manual step: loading the job runs the
+script once, which sets their times to 00:00 of their date and uploads those of
+completed days; the rest follow at 04:00 the next morning. To roll back, copy
+the backup over `$P` and repeat step 3.
 
 ## Env-file rules (enforced by the wrappers)
 

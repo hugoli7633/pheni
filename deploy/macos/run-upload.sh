@@ -4,13 +4,22 @@
 #
 # Moves the encrypted outbox ($PHENI_DATA_DIR/outbox/*.age) to the
 # representative's Google Drive with rclone. The app process itself never
-# talks to the network for this; launchd runs this script every 300 s.
+# talks to the network for this; launchd runs this script once a day at 04:00.
+#
+#   run-upload.sh         # what launchd runs: opinions of completed days (JST)
+#   run-upload.sh --now   # by hand: everything in the outbox, today included
+#
+# The app sets each file's time to 00:00 JST of the opinion's date, so
+# `--min-age 24h` selects exactly the days that are over. A run at any other
+# time (after a wake-up, at login, a retry) therefore uploads the same files
+# the 04:00 run would have. Files queued before that rule are given the same
+# time here first.
 #
 # `rclone move` deletes a local file only after the upload is verified, so a
-# failed run leaves the ciphertext in the outbox and the next run retries it:
-# the outbox directory IS the retry queue. `--min-age 10s` skips files that
-# are still being written (the app writes a .tmp and renames it anyway, and
-# `--include '*.age'` never matches the .tmp).
+# failed run leaves the ciphertext in the outbox: the outbox directory IS the
+# retry queue. The daily run tries up to 6 times, 10 minutes apart; whatever
+# is left waits for the next day's run. Files still being written are never
+# picked up (the app writes a .tmp and renames it; only '*.age' matches).
 #
 # Settings: PHENI_DATA_DIR (env file, required), PHENI_RCLONE_REMOTE (env file,
 # default gdrive:pheni-outbox), PHENI_RCLONE (rclone binary, set by the
@@ -30,6 +39,16 @@ die() {
 	printf 'pheni run-upload: %s\n' "$1" >&2
 	exit 1
 }
+
+NOW=0
+case "${1:-}" in
+	--now) NOW=1 ;;
+	"") ;;
+	*)
+		printf 'usage: %s [--now]\n' "$0" >&2
+		exit 2
+		;;
+esac
 
 [ -f "$ENV_FILE" ] || die "env file not found: $ENV_FILE (see deploy/macos/README.md)"
 
@@ -59,5 +78,26 @@ OUTBOX="$PHENI_DATA_DIR/outbox"
 # Nothing submitted yet: nothing to do.
 [ -d "$OUTBOX" ] || exit 0
 
-exec "$RCLONE" move "$OUTBOX" "$REMOTE" \
-	--include '*.age' --min-age 10s -q --stats 0 --retries 3
+# File times are 00:00 JST of their date (POSIX TZ string: no tzdata needed).
+# `touch -c` never creates a file another run has just moved away.
+export TZ=JST-9
+for f in "$OUTBOX"/*.age; do
+	[ -f "$f" ] || continue
+	day=$(date -r "$f" +%Y%m%d 2>/dev/null) && touch -c -t "${day}0000" "$f" 2>/dev/null ||
+		[ ! -f "$f" ] || die "cannot set the time of a file in the outbox"
+done
+
+# By hand: one attempt, so a failure is visible at once.
+if [ "$NOW" -eq 1 ]; then
+	exec "$RCLONE" move "$OUTBOX" "$REMOTE" \
+		--include '*.age' -q --stats 0 --retries 3
+fi
+
+attempt=1
+while :; do
+	"$RCLONE" move "$OUTBOX" "$REMOTE" \
+		--include '*.age' --min-age 24h -q --stats 0 --retries 3 && exit 0
+	[ "$attempt" -lt 6 ] || die "upload failed; the files stay in the outbox for the next run"
+	attempt=$((attempt + 1))
+	sleep "${PHENI_UPLOAD_RETRY_WAIT_S:-600}"
+done

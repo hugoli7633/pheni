@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import pyrage
@@ -19,6 +19,7 @@ from app.storage import (
     build_storage,
     normalize_ticket_id,
 )
+from app.storage.feedback_issues import JST
 from app.storage.queue import EncryptedOutbox
 from app.storage.tickets import TicketIndex
 from app.task import Submission, SubmissionKind
@@ -59,6 +60,24 @@ def test_submit_writes_only_ciphertext_and_registers_ticket(tmp_path):
         "date": "2026-12-13",
     }
     assert "summary-marker" not in repr(hook)
+
+
+def test_file_time_matches_the_date_inside(tmp_path):
+    ident = x25519.Identity.generate()
+    index = TicketIndex(tmp_path / "t.sqlite3")
+    # Midnight passes during the submission: both must use the first answer.
+    days = iter([date(2026, 12, 13), date(2026, 12, 14)])
+    hook = AgeSubmitHook(
+        [str(ident.to_public())],
+        EncryptedOutbox(tmp_path / "outbox"),
+        index,
+        today=lambda: next(days),
+    )
+    asyncio.run(hook.submit(sub()))
+    (path,) = (tmp_path / "outbox").glob("*.age")
+    payload = json.loads(pyrage.decrypt(path.read_bytes(), [ident]))
+    assert payload["date"] == "2026-12-13"
+    assert path.stat().st_mtime == datetime(2026, 12, 13, tzinfo=JST).timestamp()
 
 
 def test_ticket_collision_is_retried(tmp_path):

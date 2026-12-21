@@ -11,10 +11,14 @@ from __future__ import annotations
 import os
 import plistlib
 import re
+import shutil
 import subprocess  # noqa: S404
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
+
+from app.storage.feedback_issues import JST
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MACOS_DIR = REPO_ROOT / "deploy" / "macos"
@@ -40,6 +44,7 @@ def _env_body(data_dir: Path, extra: str = "") -> str:
     return (
         "PHENI_AGE_RECIPIENTS=age1RepresentativePublicKeyNotAnEchoValue\n"
         f"PHENI_LLM_API_KEY={SECRET}\n"
+        "PHENI_UPLOAD_RETRY_WAIT_S=0\n"
         f"PHENI_DATA_DIR={data_dir}\n" + extra
     )
 
@@ -60,11 +65,11 @@ def fake_rclone(tmp_path: Path) -> Path:
     return bin_dir
 
 
-def _run_upload(home: Path, bin_dir: Path) -> subprocess.CompletedProcess[str]:
+def _run_upload(home: Path, bin_dir: Path, *argv: str) -> subprocess.CompletedProcess[str]:
     # PHENI_RCLONE unset: the wrapper must fall back to `rclone` on PATH,
     # which is the fake one (first on PATH).
     return subprocess.run(  # noqa: S603
-        [str(RUN_UPLOAD)],
+        [str(RUN_UPLOAD), *argv],
         capture_output=True,
         text=True,
         env={
@@ -116,7 +121,9 @@ def test_dry_run_renders_upload_plist(tmp_path: Path) -> None:
     upload = plistlib.loads(rendered[0].read_bytes())
     assert upload["Label"] == "com.pheni.upload"
     assert upload["ProgramArguments"] == [str(REPO_ROOT / "deploy/macos/run-upload.sh")]
-    assert upload["StartInterval"] == 300
+    assert upload["StartCalendarInterval"] == {"Hour": 4, "Minute": 0}  # once a day
+    assert "StartInterval" not in upload
+    # A shutdown at 04:00 is made up for at the next login.
     assert upload["RunAtLoad"] is True
     assert "KeepAlive" not in upload
     assert upload["Umask"] == 63
@@ -177,7 +184,7 @@ def test_upload_runs_rclone_move_of_age_files_only(tmp_path: Path, fake_rclone: 
     assert args[:3] == ["move", str(data / "outbox"), "gdrive:pheni-outbox"]
     pairs = dict(zip(args, args[1:], strict=False))
     assert pairs["--include"] == "*.age"
-    assert pairs["--min-age"] == "10s"
+    assert pairs["--min-age"] == "24h"  # completed days only
     assert pairs["--stats"] == "0"
     assert pairs["--retries"] == "3"
     assert "-q" in args
@@ -264,3 +271,126 @@ def test_upload_refuses_missing_env_file(tmp_path: Path, fake_rclone: Path) -> N
     result = _run_upload(home, fake_rclone)
     assert result.returncode == 1
     assert "env file not found" in result.stderr
+
+
+# --- daily run, retries, --now, files queued before the upgrade ----------------
+
+
+def _ready(tmp_path: Path) -> tuple[Path, Path]:
+    home = tmp_path / "home"
+    home.mkdir()
+    outbox = tmp_path / "data" / "outbox"
+    outbox.mkdir(parents=True)
+    _write_env_file(home, _env_body(tmp_path / "data"))
+    return home, outbox
+
+
+def _fail_first(bin_dir: Path, times: int) -> None:
+    """Make the fake rclone fail its first ``times`` calls."""
+    count = bin_dir / "count"
+    script = bin_dir / "rclone"
+    script.write_text(
+        "#!/bin/sh\n"
+        f"echo x >>'{count}'\n"
+        "echo FAKE-RCLONE\n"
+        f"[ \"$(wc -l <'{count}')\" -gt {times} ]\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize(
+    ("failures", "calls", "code"), [(0, 1, 0), (2, 3, 0), (5, 6, 0), (99, 6, 1)]
+)
+def test_failed_upload_is_retried_a_few_times(
+    tmp_path: Path, fake_rclone: Path, failures: int, calls: int, code: int
+) -> None:
+    home, _ = _ready(tmp_path)
+    _fail_first(fake_rclone, failures)
+    result = _run_upload(home, fake_rclone)
+    assert result.returncode == code
+    assert result.stdout.count("FAKE-RCLONE") == calls
+    assert ("stay in the outbox" in result.stderr) == (code == 1)
+
+
+def test_now_uploads_everything_once(tmp_path: Path, fake_rclone: Path) -> None:
+    home, outbox = _ready(tmp_path)
+    result = _run_upload(home, fake_rclone, "--now")
+    assert result.returncode == 0, result.stderr
+    args = _rclone_args(result.stdout)
+    assert args[:3] == ["move", str(outbox), "gdrive:pheni-outbox"]
+    assert "--min-age" not in args
+    assert dict(zip(args, args[1:], strict=False))["--include"] == "*.age"
+
+    _fail_first(fake_rclone, 99)
+    result = _run_upload(home, fake_rclone, "--now")
+    assert result.returncode != 0
+    assert result.stdout.count("FAKE-RCLONE") == 1
+
+
+def test_unknown_argument_is_refused(tmp_path: Path, fake_rclone: Path) -> None:
+    home, _ = _ready(tmp_path)
+    result = _run_upload(home, fake_rclone, "--later")
+    assert result.returncode == 2
+    assert "usage" in result.stderr
+    assert "FAKE-RCLONE" not in result.stdout
+
+
+def test_files_already_queued_get_midnight_jst_of_their_date(
+    tmp_path: Path, fake_rclone: Path
+) -> None:
+    home, outbox = _ready(tmp_path)
+    cases = {
+        "a.age": (datetime(2026, 12, 13, 0, 0, tzinfo=JST), 13),  # already set
+        "b.age": (datetime(2026, 12, 13, 8, 59, 7, tzinfo=JST), 13),
+        "c.age": (datetime(2026, 12, 13, 23, 59, 59, tzinfo=JST), 13),
+        "d.age": (datetime(2026, 12, 14, 0, 0, 1, tzinfo=JST), 14),
+    }
+    for name, (when, _) in cases.items():
+        (outbox / name).write_bytes(b"x")
+        os.utime(outbox / name, (when.timestamp(), when.timestamp()))
+    result = _run_upload(home, fake_rclone)
+    assert result.returncode == 0, result.stderr
+    for name, (_, day) in cases.items():
+        assert (outbox / name).stat().st_mtime == datetime(2026, 12, day, tzinfo=JST).timestamp()
+    assert sorted(p.name for p in outbox.iterdir()) == sorted(cases)
+
+
+@pytest.mark.skipif(shutil.which("rclone") is None, reason="rclone binary not on PATH")
+def test_real_rclone_takes_completed_days_then_the_rest_with_now(tmp_path: Path) -> None:
+    """The real rclone, a local directory as the remote, no config, no network."""
+    home, outbox = _ready(tmp_path)
+    remote = tmp_path / "remote"
+    env_file = home / ".config" / "pheni" / "pheni.env"
+    env_file.write_text(
+        _env_body(tmp_path / "data", f"PHENI_RCLONE_REMOTE={remote}\n"), encoding="utf-8"
+    )
+    today = datetime.now(JST).replace(hour=0, minute=0, second=0, microsecond=0)
+    for name, when in {
+        "today.age": today,
+        "yesterday.age": today - timedelta(days=1),
+        "queued-before.age": today - timedelta(hours=1),
+    }.items():
+        (outbox / name).write_bytes(b"x")
+        os.utime(outbox / name, (when.timestamp(), when.timestamp()))
+    (outbox / "partial.tmp").write_bytes(b"x")
+    rclone = shutil.which("rclone")
+    assert rclone is not None
+
+    def run(*argv: str) -> None:
+        result = subprocess.run(  # noqa: S603
+            [str(RUN_UPLOAD), *argv],
+            capture_output=True,
+            text=True,
+            env={"HOME": str(home), "PATH": "/usr/bin:/bin", "PHENI_RCLONE": rclone},
+            check=False,
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stderr
+
+    run()
+    assert sorted(p.name for p in remote.iterdir()) == ["queued-before.age", "yesterday.age"]
+    assert sorted(p.name for p in outbox.iterdir()) == ["partial.tmp", "today.age"]
+    run("--now")
+    assert (remote / "today.age").exists()
+    assert [p.name for p in outbox.iterdir()] == ["partial.tmp"]
+    assert (remote / "today.age").stat().st_mtime == today.timestamp()

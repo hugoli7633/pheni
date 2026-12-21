@@ -25,6 +25,6 @@ for label in com.pheni.upload com.pheni.caddy com.pheni.app com.pheni.llm; do
 done
 
 printf 'data kept at: %s (delete it by hand if you really want to)\n' "$DATA_DIR"
-printf 'any .age files still in its outbox/ were NOT uploaded; run deploy/macos/run-upload.sh once first if needed\n'
+printf 'any .age files still in its outbox/ were NOT uploaded; run deploy/macos/run-upload.sh --now first if needed\n'
 printf 'Tailscale Funnel is not touched here; stop it with: tailscale funnel off (check `tailscale funnel --help`)\n'
 printf '(repo stays at %s)\n' "$REPO_DIR"

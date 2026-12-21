@@ -76,8 +76,8 @@ eval "$(uv run python scripts/dev_keygen.py)"
 
 - **Mac mini**（家里的服务器，PROJECT_SPEC §9）：需要登录密码 / SSH 访问。
   上面跑着四个 per-user LaunchAgent：`com.pheni.llm`（本地模型 llama-server）、
-  `com.pheni.app`、`com.pheni.caddy`，以及 `com.pheni.upload`（每 5 分钟用 rclone 把 `outbox/*.age` 密文移到你的
-  Google Drive `gdrive:pheni-outbox`；上传失败的文件留在 outbox 里下次重试，见
+  `com.pheni.app`、`com.pheni.caddy`，以及 `com.pheni.upload`（每天凌晨 4 点用 rclone 把 `outbox/*.age` 密文移到你的
+  Google Drive `gdrive:pheni-outbox`；上传失败的文件留在 outbox 里重试，见 4.11 和
   deploy/macos/README.md「Outbox upload」）。你自己电脑上另配一个 rclone 拉取。
 - **Tailscale 账号**：需要被加入 tailnet（或拿到账号），Funnel 需要在
   admin console → Settings → Funnel 中开启。公开 URL 形如
@@ -98,7 +98,8 @@ eval "$(uv run python scripts/dev_keygen.py)"
 ### 第 1 步：解密
 
 服务器只写加密文件到 `{$PHENI_DATA_DIR}/outbox/*.age`，由 Mac mini 上的
-`com.pheni.upload` 定时上传到你的 Google Drive（`gdrive:pheni-outbox`）。先用你自己配置的 rclone
+`com.pheni.upload` 每天凌晨 4 点上传一次到你的 Google Drive（`gdrive:pheni-outbox`），
+所以你最多晚一天看到新意见（见 4.11）。先用你自己配置的 rclone
 把密文同步到本地（`pheni decrypt` 不会调用 rclone）。工作目录放在**仓库之外**（下面用
 `~/pheni-work`）；`pheni decrypt` 拒绝把明文写进 git 工作区：
 
@@ -442,6 +443,27 @@ gh label create member-feedback --repo hugoli7633/pheni \
 **重试方式**：没有单独的 LaunchAgent。应用进程内的后台任务在启动时和之后每
 `PHENI_FEEDBACK_ISSUE_INTERVAL_S` 秒发布一次队列；失败的条目留着等下一轮。
 每日上限的计数在内存里，重启后当天从 0 重新计。
+
+### 4.11 意见的每日上传
+
+为增强匿名性，加密意见的文件时间统一为该条意见日期的 0 点（日本时间），并且每天只在
+凌晨 4 点上传一次，只上传已经结束的日期。由此带来两点，社员说明里也写了：
+
+- **你最多晚一天看到**：当天的意见在次日凌晨上传。
+- **当天硬件故障可能丢失未上传的意见**：上传前密文只在 Mac mini 的硬盘上。票号可能还能
+  查到「已受理」，但内容已经没有了。
+
+遇到问题时：
+
+- **4 点时在睡眠或关机**：唤醒后或下次登录时自动补跑。Mac 的时区必须是日本时间
+  （`date +%z` 显示 `+0900`）。
+- **上传失败**：每 10 分钟重试一次，最多 6 次；还不行就留在 outbox，第二天再传。
+  看 `$PHENI_DATA_DIR/logs/upload.log` 和
+  `launchctl print gui/$(id -u)/com.pheni.upload | grep 'last exit code'`。
+- **需要立即上传**（换机器、卸载之前等）：在仓库目录运行
+  `deploy/macos/run-upload.sh --now`，会把当天的也一起上传。平时不要用，交给每日任务。
+- **从旧版本升级**（不用重跑 `install.sh`）：见 deploy/macos/README.md
+  「Upgrading a running Mac to the daily upload」。
 
 ---
 

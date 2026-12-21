@@ -107,10 +107,11 @@ class AgeSubmitHook:
                 break
         else:
             raise RuntimeError("could not allocate a unique ticket id")
-        plaintext = serialize_submission(submission, ticket_id=ticket, today=self._today())
+        today = self._today()  # once: the content and the file carry the same date
+        plaintext = serialize_submission(submission, ticket_id=ticket, today=today)
         ciphertext = encrypt(plaintext, self._recipients)
         del plaintext
-        path = self._outbox.put(ciphertext)
+        path = self._outbox.put(ciphertext, day=today)
         try:
             self._index.create(ticket)
         except BaseException:

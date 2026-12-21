@@ -10,7 +10,10 @@ import os
 import tempfile
 import uuid
 from collections.abc import Callable
+from datetime import date, datetime, time
 from pathlib import Path
+
+from app.storage.feedback_issues import JST
 
 AGE_MAGIC = b"age-encryption.org/v1"
 
@@ -28,8 +31,12 @@ class EncryptedOutbox:
     def dir(self) -> Path:
         return self._dir
 
-    def put(self, ciphertext: bytes) -> Path:
+    def put(self, ciphertext: bytes, *, day: date) -> Path:
         """Atomically write ciphertext as <uuid4hex>.age and return its path.
+
+        The file's modification time is set to 00:00 JST of ``day`` (the date
+        inside the ciphertext), so the file, like its content, carries a date
+        only. deploy/macos/run-upload.sh relies on this to upload whole days.
 
         Raises ValueError if the data is not age ciphertext, so plaintext can
         never reach disk through this queue.
@@ -40,6 +47,9 @@ class EncryptedOutbox:
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(ciphertext)
+            # Before the rename: the queue never holds a file with another time.
+            midnight = datetime.combine(day, time.min, tzinfo=JST).timestamp()
+            os.utime(tmp_name, (midnight, midnight))
             final = self._dir / f"{uuid.uuid4().hex}.age"
             os.replace(tmp_name, final)
         except BaseException:
