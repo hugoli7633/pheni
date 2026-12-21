@@ -87,8 +87,13 @@ eval "$(uv run python scripts/dev_keygen.py)"
 
 ## 3. 日常运转（每月）
 
-以下命令都在**你自己的电脑**上运行（不在 Mac mini 上），除非另有说明。
-在仓库目录中，用 `uv run pheni ...` 或直接使用已安装的 `pheni`。
+第 1–3 步（解密、汇总、起草）在**你自己的电脑**上运行（不在 Mac mini 上）。
+第 4、5 步（票号、发布）直接读写聊天服务的 `tickets.sqlite3`，它只在 Mac mini
+的 `$PHENI_DATA_DIR`（`~/.local/share/pheni`）下，所以要登录到 mini 上运行；
+普通终端不会加载 `~/.config/pheni/pheni.env`，给这两步的命令加
+`--data-dir ~/.local/share/pheni` 即可（不要把整个 env 文件 source 进终端——
+那会把 GitHub token 等配置导出给之后运行的所有程序）。都在仓库目录中执行，
+用 `uv run pheni ...` 或直接使用已安装的 `pheni`。
 
 ### 第 1 步：解密
 
@@ -175,10 +180,10 @@ ANTHROPIC_API_KEY="$(security find-generic-password -a "$USER" -s pheni-anthropi
 
 ```sh
 # 数据库位置：--data-dir，否则 $PHENI_DATA_DIR，否则 ./data（tickets.sqlite3）。
-uv run pheni ticket stats                            # 各状态的计数
-uv run pheni ticket get ABCD-EFGH-JKMN               # 打印状态码 + 日/中标签
-uv run pheni ticket set ABCD-EFGH-JKMN closed        # 更新状态
-uv run pheni ticket set ABCD-EFGH-JKMN 会社に提出済み  # 日/中状态标签是别名
+uv run pheni ticket --data-dir ~/.local/share/pheni stats                            # 各状态的计数
+uv run pheni ticket --data-dir ~/.local/share/pheni get ABCD-EFGH-JKMN               # 打印状态码 + 日/中标签
+uv run pheni ticket --data-dir ~/.local/share/pheni set ABCD-EFGH-JKMN closed        # 更新状态
+uv run pheni ticket --data-dir ~/.local/share/pheni set ABCD-EFGH-JKMN 会社に提出済み  # 日/中状态标签是别名
 ```
 
 状态取值：`received`（受理）、`discussing`（讨论中）、`submitted_to_company`
@@ -188,8 +193,8 @@ uv run pheni ticket set ABCD-EFGH-JKMN 会社に提出済み  # 日/中状态标
 ### 第 5 步：发布每月公开报告
 
 ```sh
-uv run pheni publish --month 2026-05                        # -> ./publish-2026-05.md
-uv run pheni publish --month 2026-05 --topics ./topics.yaml --commit abc1234
+uv run pheni publish --month 2026-05 --data-dir ~/.local/share/pheni                  # -> ./publish-2026-05.md
+uv run pheni publish --month 2026-05 --topics ./topics.yaml --commit abc1234 --data-dir ~/.local/share/pheni
 ```
 
 生成面向全体社员的 Markdown 报告（日文段用 `config/publish_template_ja.md`，
@@ -219,17 +224,26 @@ topics:
 ### 4.1 安装 / 卸载
 
 先创建 env 文件（wrapper 没有它会拒绝启动；必须 `chmod 600`，且不能含
-`AGE-SECRET-KEY`）：
+`AGE-SECRET-KEY`）。下面的示例与 `deploy/macos/README.md` 一致；
+`PHENI_LLM_MODEL_PATH` 指向的模型文件必须存在，否则 `run-llm.sh` 拒绝启动：
 
 ```sh
 mkdir -p ~/.config/pheni
 cat > ~/.config/pheni/pheni.env <<'EOF'
-PHENI_AGE_RECIPIENTS=age1...            # 代表的 age 公钥
+PHENI_AGE_RECIPIENTS=age1...            # the representative's PUBLIC key(s)
 PHENI_DATA_DIR=$HOME/.local/share/pheni
 PHENI_CADDY_ROOT=<repo>/deploy/caddy
-PHENI_LLM_BASE_URL=http://127.0.0.1:11434/v1
-PHENI_LLM_MODEL=qwen2.5:7b-instruct
-PHENI_COMMIT_SHA=                       # = 部署 commit 的 git rev-parse HEAD
+PHENI_HTTP_BIND=127.0.0.1               # loopback-only listen; Funnel is the only inbound door (funnel.md)
+PHENI_LLM_BASE_URL=http://127.0.0.1:8090/v1
+PHENI_LLM_MODEL=gemma-4-26b-a4b-it-qat  # also the llama-server alias (-a)
+PHENI_LLM_MODEL_PATH=$HOME/pheni-models/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf
+PHENI_LLM_RESPONSE_FORMAT=json_schema
+PHENI_LLM_TIMEOUT_S=30
+PHENI_LLM_MAX_RETRIES=2
+UV_CACHE_DIR=$HOME/.local/cache/uv      # optional: keep uv's cache under ~/.local
+PHENI_COMMIT_SHA=                       # = git rev-parse HEAD of the deploy
+PHENI_RCLONE_REMOTE=gdrive:pheni-outbox # optional; this is the default
+PHENI_GITHUB_ISSUE_TOKEN=               # feedback -> public issue; fine-grained PAT, see docs/handover.md 4.10
 EOF
 chmod 600 ~/.config/pheni/pheni.env
 ```
@@ -254,7 +268,9 @@ Funnel 不受卸载影响，单独关闭：`tailscale funnel off`（语法随版
 ### 4.2 维护模式（Caddy 层）
 
 维护页由 Caddy 直接提供（503，静态页面），**应用进程挂掉时也能显示**。
-触发条件：flag 文件存在，或应用返回 502/503/504。
+触发条件：flag 文件存在，或 Caddy 自己拿不到应用的响应（应用停止或重启中，
+如连接被拒 → 502/504）。应用自己返回的 503（忙碌页）会原样穿过 Caddy，
+不会被维护页替换。
 
 ```sh
 # 进入维护模式（flag 文件内容被忽略）：
@@ -307,13 +323,17 @@ Caddy 进程也要设同一个值，维护页页脚才会显示）。
 ```sh
 launchctl kickstart -k gui/$(id -u)/com.pheni.app
 launchctl kickstart -k gui/$(id -u)/com.pheni.caddy
+launchctl kickstart -k gui/$(id -u)/com.pheni.llm   # 只在模型异常时才需要
 ```
 
-两个 job 都不在时，重跑 `install.sh`（幂等）。
+`com.pheni.llm` 只在模型异常时才需要；重启后加载模型期间，应用用熔断器走静态表单。
+`com.pheni.upload` 是定时任务（每 5 分钟），不是常驻服务，不在上表里——kickstart
+它会立即多触发一次上传。四个 job 都不在时，重跑 `install.sh`（幂等）。
 
 ### 4.7 日志
 
-`$PHENI_DATA_DIR/logs/` 下有 `app.log`、`app-error.log`、`caddy.log`。日志只含
+`$PHENI_DATA_DIR/logs/` 下有 `app.log`、`app-error.log`、`caddy.log`、`llm.log`、
+`upload.log`。日志只含
 事件类型、耗时、错误码，不含对话内容和客户端 IP（隐私约束 3）。需要手工偶尔轮转。
 
 ### 4.8 访问码
@@ -466,16 +486,17 @@ gh label create member-feedback --repo hugoli7633/pheni \
 
 ### 服务挂了 / 重启后不回来
 
-- **FileVault 的诚实权衡**（checklist §1）：per-user LaunchAgent（`gui/$UID`）只在
-  用户登录后启动。Apple Silicon 上开着 FileVault 时，断电后机器停在解锁屏幕等密码，
-  服务**不会**自动回来。两个选项，由代表决定：
-  - (a) 保留 FileVault，接受断电后手动解锁（推荐）。计划内重启用
-    `sudo fdesetup authrestart`，它只为一次启动保存解锁令牌。UPS 减少意外断电次数。
-  - (b) 关闭 FileVault 并启用自动登录。没人也能完全恢复，但静态盘保护变弱。
-- 重启后先登录，再检查状态（见 §4.5），然后才相信 Funnel URL。job 没有 pid 时用
+- **断电恢复（已决定：关闭 FileVault 并启用自动登录）**（checklist §1）：
+  per-user LaunchAgent（`gui/$UID`）只在用户登录后启动，所以已选择关闭
+  FileVault 并启用自动登录：断电后即使没人在场，机器也能自动恢复。代价是静态盘
+  保护变弱——磁盘上除 outbox 密文和只含哈希的票号索引外，还有明文的 age 公钥、
+  0600 env 文件、日志等（对话内容始终不落盘）。UPS 减少意外断电次数。
+- 重启后先确认已自动登录、四个 LaunchAgent 都在，再检查状态（见 §4.5），然后才
+  相信 Funnel URL。job 没有 pid 时用
   `launchctl kickstart -k gui/$(id -u)/<label>` 只重启那一个。
-- 应用挂了（502/503/504）时 Caddy 自动接管，所有路径返回 503 维护页——社员看到的
-  不是裸报错。
+- Caddy 拿不到应用响应时（如连接被拒 → 502/504）自动接管，所有路径返回 503
+  维护页——社员看到的不是裸报错。应用自己返回的 503（忙碌页）原样穿过，
+  不会被替换。
 
 ### 本地模型挂了
 
@@ -484,14 +505,11 @@ gh label create member-feedback --repo hugoli7633/pheni \
 - 检查 LLM 可达：`curl -fsS "$PHENI_LLM_BASE_URL/models"`，然后跑一次完整对话，
   观察是否出现降级静态表单。
 - `pheni summarize` 在 LLM 不可用时也会降级出报告（分类列出但不生成主题）。
-- LLM 运行时（Ollama / llama.cpp / MLX）原生跑在宿主机上，**不受 launchd 管理**，
-  要自己确认它在运行；应用只靠 `PHENI_LLM_BASE_URL` 指向它。
-
-### 磁盘加密开机后要手动解锁
-
-见上一条「服务挂了」的 FileVault 权衡：断电重启后机器停在解锁屏幕，
-Funnel 公网 URL 会返回 Tailscale 错误（或无响应），直到有人解锁 Mac。
-解锁后按 §4.5 验证。
+- 本地模型由 `com.pheni.llm` LaunchAgent 运行 llama.cpp `llama-server`（原生跑在
+  宿主机上，用 Metal GPU），退出时 launchd 会重启它（最多每 10 秒一次）；应用只靠
+  `PHENI_LLM_BASE_URL` 指向它，换成任何 OpenAI 兼容运行时都不用改代码
+  （见 `deploy/macos/README.md`）。开机后加载模型权重需要一段时间，
+  加载完成前应用用熔断器走静态表单。
 
 ### 其它
 
@@ -503,8 +521,10 @@ Funnel 公网 URL 会返回 Tailscale 错误（或无响应），直到有人解
 
 ---
 
-## 附：待补充
+## 附：已确定事项
 
-- `pheni draft` 的接入方式（API vs 手动粘贴）。
-- Mac mini 的内存和芯片 → 本地模型规模（需实测，PROJECT_SPEC §12）。
+- `pheni draft` 的接入方式已定：API 按量付费，只在代表本人的电脑上运行
+  （PROJECT_SPEC §12）。
+- Mac mini 已定：M6、32 GB；本地模型用 Gemma 4 26B-A4B（Q4 量化），
+  评估见 `docs/model-eval-2026-12.md`（PROJECT_SPEC §12）。
 - 对话语言已定：日中双语，社员在页面上自选；`PHENI_LANG` 只决定默认显示语言（默认 `ja`）。
