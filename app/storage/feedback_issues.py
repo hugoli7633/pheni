@@ -68,7 +68,15 @@ def today_jst() -> date:
 
 # Invisible / direction-changing characters: they could hide text from a
 # reviewer or reorder what is displayed ("trojan source").
-_INVISIBLE_RE = re.compile("[​-‏‪-‮⁠-⁯﻿￹-￻]")
+# Removed besides every format character (category Cf: zero-width and direction
+# characters, soft hyphen, tag characters): combining grapheme joiner, Hangul
+# fillers, Khmer inherent vowels, braille blank, variation selectors, and all of
+# U+2060-206F / U+E0000-E0FFF, assigned or not. Without its joiners a composed
+# emoji shows as its parts.
+_INVISIBLE_RE = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2060-\u206f\u2800\u3164"
+    "\ufe00-\ufe0f\uffa0\U000e0000-\U000e0fff]"
+)
 _GH_REF_RE = re.compile(r"\b(GH)-(?=\d)", re.I)
 _SCHEME_RE = re.compile(r"://")
 _WWW_RE = re.compile(r"\bwww\.", re.I)
@@ -85,7 +93,9 @@ def neutralise(text: str) -> str:
     """
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = "".join(
-        ch for ch in text if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cs", "Co")
+        ch
+        for ch in text
+        if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co")
     )
     text = _INVISIBLE_RE.sub("", text)
     text = text.replace("@", "＠").replace("#", "＃")
@@ -202,6 +212,12 @@ class FeedbackIssueQueue:
 
 # ---------------------------------------------------------------- publisher
 
+# GitHub refused this one issue (invalid, too large): the next may be fine.
+# Anything else (token, rate limit, network, server) would fail for all.
+_ITEM_REJECTED = frozenset({"GITHUB_HTTP_413", "GITHUB_HTTP_422"})
+# Stop a pass after this many refusals: then it is probably not the items.
+MAX_REJECTED_PER_PASS = 5
+
 
 class IssueClient(Protocol):
     async def create_issue(self, title: str, body: str, labels: tuple[str, ...]) -> None: ...
@@ -213,6 +229,7 @@ class IssueClient(Protocol):
 class DrainResult:
     published: int = 0
     left: int = 0
+    rejected: int = 0  # refused by GitHub on their own account; kept
     held_by: str | None = None  # error code that stopped the run, if any
 
 
@@ -222,8 +239,9 @@ class FeedbackIssuePublisher:
     ``enqueue`` only writes the queue (fast, no network). ``run`` publishes
     the queue at start-up and then every ``interval_s``; ``drain`` is one
     such pass. At most ``daily_cap`` issues per JST day (counted in memory,
-    so a restart starts the day's count again). A failure stops the pass and
-    keeps the item; it is tried again next time.
+    so a restart starts the day's count again). A failure keeps the item for
+    the next pass. It also stops the pass, unless GitHub refused just that item:
+    then the pass goes on, and later passes try that item after the others.
     """
 
     def __init__(
@@ -244,6 +262,8 @@ class FeedbackIssuePublisher:
         self._today = today
         self._day: date | None = None
         self._published_today = 0
+        # File names (random) of items GitHub refused; memory only.
+        self._rejected: set[str] = set()
         self._lock = asyncio.Lock()
 
     def __repr__(self) -> str:
@@ -274,6 +294,9 @@ class FeedbackIssuePublisher:
             result.held_by = self._hold_code
             log_event(logger, "feedback_issue.held", error_code=self._hold_code)
             return result
+        self._rejected &= {item.path.name for item in items}
+        # Stable sort: still oldest first within each group.
+        items.sort(key=lambda item: item.path.name in self._rejected)
         for item in items:
             if self._room_today() <= 0:
                 result.held_by = "DAILY_CAP"
@@ -285,7 +308,6 @@ class FeedbackIssuePublisher:
                 await self._client.create_issue(draft.title, draft.body, draft.labels)
             except Exception as e:  # noqa: BLE001 - kept for the next pass
                 code = getattr(e, "code", None) or "GITHUB_ERROR"
-                result.held_by = code
                 log_event(
                     logger,
                     "feedback_issue.failed",
@@ -293,6 +315,12 @@ class FeedbackIssuePublisher:
                     error_code=code,
                     level=logging.WARNING,
                 )
+                if code in _ITEM_REJECTED:
+                    self._rejected.add(item.path.name)
+                    result.rejected += 1
+                    if result.rejected < MAX_REJECTED_PER_PASS:
+                        continue
+                result.held_by = code
                 break
             await asyncio.to_thread(self.queue.remove, item)
             self._published_today += 1

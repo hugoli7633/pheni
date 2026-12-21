@@ -1,6 +1,6 @@
 [project]
 name = "pheni"
-version = "0.1.4"
+version = "0.1.5"
 description = "フェニ酱: privacy-first intake assistant for a workers' majority representative"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
