@@ -53,12 +53,24 @@ def _db_path(args: argparse.Namespace) -> Path:
     return Path(os.environ.get(DATA_DIR_ENV, DEFAULT_DATA_DIR)) / TICKET_DB_NAME
 
 
+def _db_error(e: sqlite3.Error) -> int:
+    """A damaged / unreadable database: one line on stderr, exit code 2.
+
+    sqlite messages name files and tables, never row content."""
+    print(f"ticket database error ({type(e).__name__}): {e}", file=sys.stderr, flush=True)
+    return 2
+
+
 def _open_or_error(db_path: Path) -> TicketIndex | None:
     """TicketIndex, but never create the database: missing file is an error."""
     if not db_path.is_file():
         print(f"ticket database not found: {db_path}", file=sys.stderr, flush=True)
         return None
-    return TicketIndex(db_path)
+    try:
+        return TicketIndex(db_path)
+    except sqlite3.Error as e:
+        _db_error(e)
+        return None
 
 
 def _cmd_set(args: argparse.Namespace) -> int:
@@ -84,6 +96,8 @@ def _cmd_set(args: argparse.Namespace) -> int:
     except KeyError:
         print(f"unknown ticket: {ticket_id}", file=sys.stderr, flush=True)
         return 2
+    except sqlite3.Error as e:
+        return _db_error(e)
     finally:
         index.close()
     print(f"{ticket_id}: {status}", flush=True)
@@ -104,6 +118,8 @@ def _cmd_get(args: argparse.Namespace) -> int:
         return 2
     try:
         status = index.get_status(ticket_id)
+    except sqlite3.Error as e:
+        return _db_error(e)
     finally:
         index.close()
     if status is None:
@@ -125,6 +141,8 @@ def _cmd_stats(args: argparse.Namespace) -> int:
     conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
     try:
         counts = dict(conn.execute("SELECT status, COUNT(*) FROM tickets GROUP BY status"))
+    except sqlite3.Error as e:
+        return _db_error(e)
     finally:
         conn.close()
     for code in STATUS_ORDER:

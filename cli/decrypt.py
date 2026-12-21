@@ -182,6 +182,8 @@ def _prepare_out_dir(raw: str | None) -> Path:
             f"refusing --out inside a git working tree: {out}\n"
             "plaintext summaries must stay outside any repository"
         )
+    if not out.parent.is_dir():
+        raise ValueError(f"output folder not found: {out.parent}")
     if out.exists():
         if not out.is_dir():
             raise ValueError(f"--out exists and is not a directory: {out}")
@@ -245,6 +247,14 @@ def _cmd_decrypt(args: argparse.Namespace) -> int:
         return _fail(str(e))
 
     files = sorted(in_dir.glob("*.age"))
+    if not files:
+        # An empty inbox is easy to confuse with "no new opinions": say so.
+        print(
+            f"warning: no .age files found in {in_dir} — check that the rclone "
+            "sync path is right; this is not the same as 'no new opinions'",
+            file=sys.stderr,
+            flush=True,
+        )
     records: list[dict[str, Any]] = []
     sources: list[str] = []
     failed: list[str] = []

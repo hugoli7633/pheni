@@ -195,9 +195,22 @@ uv run pheni publish --month 2026-05 --topics ./topics.yaml --commit abc1234
 生成面向全体社员的 Markdown 报告（日文段用 `config/publish_template_ja.md`，
 中文段用 `config/publish_template_zh.md`）。报告全部公开，所以绝不含票号、票号哈希、
 摘要正文或比月份更细的日期；1–2 件的计数显示为「3 件未満 / 少于 3 件」。
-`--topics` 是你手写的 YAML（`{title_ja, title_zh, status, note_ja, note_zh}`）；
+`--topics` 是你手写的 YAML，完整示例如下（两种写法都可以：带顶层 `topics:`
+键的映射，或直接的顶层列表；`status` 可填状态码或日/中标签，报告中一律
+显示为对应语言的标签）：
+
+```yaml
+topics:
+  - title_ja: 画面の読み上げ
+    title_zh: 屏幕朗读
+    status: submitted_to_company  # -> 会社に提出済み / 已提交公司
+    note_ja: 来週までに返答予定
+    note_zh: 下周前答复
+```
+
 `--commit` 填当前部署的 commit hash，不填则省略。`--out` 默认 `publish-YYYY-MM.md`，
-已存在则不覆盖。生成后由你发布给社员。
+已存在则不覆盖。计数是截至运行当天的累计，所以「当前状况」标题显示报告实际
+生成时所在的月份。生成后由你发布给社员。
 
 ---
 
