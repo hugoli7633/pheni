@@ -331,8 +331,8 @@ launchctl kickstart -k gui/$(id -u)/com.pheni.llm   # 只在模型异常时才�
 ```
 
 `com.pheni.llm` 只在模型异常时才需要；重启后加载模型期间，应用用熔断器走静态表单。
-`com.pheni.upload` 是定时任务（每 5 分钟），不是常驻服务，不在上表里——kickstart
-它会立即多触发一次上传。四个 job 都不在时，重跑 `install.sh`（幂等）。
+`com.pheni.upload` 是定时任务（每天 04:00），不是常驻服务，不在上表里——kickstart
+它只会提前上传已结束日期的意见，不包括当天的（见 4.11）。四个 job 都不在时，重跑 `install.sh`（幂等）。
 
 ### 4.7 日志
 
