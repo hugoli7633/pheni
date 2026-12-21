@@ -44,6 +44,7 @@ from pydantic import BaseModel, Field
 from app.config import load_settings
 from app.llm import LLMClient, build_messages
 from app.task.categories import CategoryConfigError, load_categories
+from cli.decrypt import inside_git_tree
 
 # At most this many summaries per LLM call; larger categories are batched
 # and the themes merged afterwards.
@@ -167,10 +168,13 @@ def _is_iso_date(value: Any) -> bool:
 def load_submissions(path: Path, kind: str) -> tuple[list[dict[str, Any]], int]:
     """Read ``submissions.jsonl``; return (records of ``kind``, bad lines).
 
-    Malformed lines are skipped and counted, never echoed (privacy)."""
+    Lines are split on ``\n`` only: ``str.splitlines()`` would also break a
+    record at U+2028 / U+0085, which ``json.dumps(ensure_ascii=False)`` leaves
+    unescaped. Malformed lines are skipped and counted, never echoed
+    (privacy); the count is reported on stderr."""
     records: list[dict[str, Any]] = []
     bad = 0
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").split("\n"):
         if not line.strip():
             continue
         try:
@@ -184,6 +188,12 @@ def load_submissions(path: Path, kind: str) -> tuple[list[dict[str, Any]], int]:
             bad += 1
             continue
         records.append(payload)
+    if bad:
+        print(
+            f"warning: skipped {bad} bad line(s) in {path.name}",
+            file=sys.stderr,
+            flush=True,
+        )
     records.sort(key=lambda r: (str(r["date"]), r["ticket"]))
     return records, bad
 
@@ -437,6 +447,16 @@ def _cmd_summarize(args: argparse.Namespace) -> int:
     out_path = Path(args.out) if args.out else in_dir / "summary_report.md"
     if out_path.exists():
         return _fail(f"refusing to overwrite existing file: {out_path}")
+    # Check the output path before any LLM call: a late failure here would
+    # throw away every completed call.
+    if inside_git_tree(out_path):
+        return _fail(
+            f"refusing --out inside a git working tree: {out_path}\n"
+            "the report may hold degraded (un-anonymised) summaries; "
+            "keep it outside any repository (use --out)"
+        )
+    if not out_path.parent.is_dir():
+        return _fail(f"output folder not found: {out_path.parent}")
     try:
         path, stats = run_summarize(in_dir, args.kind, args.lang, out_path)
     except (ValueError, OSError) as e:

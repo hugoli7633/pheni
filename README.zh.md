@@ -281,6 +281,26 @@ pheni publish --month 2026-05                       # -> ./publish-2026-05.md
 pheni publish --month 2026-05 --topics ./topics.yaml --commit abc1234
 ```
 
+`topics.yaml` 的完整示例——两种写法都可以：带顶层 `topics:` 键的映射，或
+直接的顶层列表。`status` 可以填状态码或日/中标签，报告中一律显示为对应
+语言的标签，绝不显示状态码：
+
+```yaml
+topics:
+  - title_ja: 画面の読み上げ
+    title_zh: 屏幕朗读
+    status: submitted_to_company  # -> 会社に提出済み / 已提交公司
+    note_ja: 来週までに返答予定
+    note_zh: 下周前答复
+```
+
+```yaml
+# 直接的顶层列表也一样可用：
+- title_ja: 画面の読み上げ
+  title_zh: 屏幕朗读
+  status: 会社に提出済み
+```
+
 报告是一个 Markdown 文件——先是由 `config/publish_template_ja.md` 构建
 的日文章节，然后是由 `config/publish_template_zh.md` 构建的中文章节——
 包含月份、各状态计数（标签来自 web locales）、你在 `--topics` 中手写的
@@ -288,7 +308,8 @@ pheni publish --month 2026-05 --topics ./topics.yaml --commit abc1234
 文件格式错误时退出码 2 并指出出错的字段，绝不崩溃）、已部署的 commit
 hash（仅在提供 `--commit` 时显示，否则省略），以及关于数据处理的固定
 页脚。索引只按日期存储 `updated_at`，因此当某工单的创建月份无从
-得知时，报告会说明这一点，并只显示当前总计。
+得知时，报告会说明这一点，并只显示当前总计。由于计数是截至运行当天的累计，
+「当前状况」标题显示的是报告实际生成时所在的月份，而不是 `--month`。
 
 `--out` 默认为 `publish-YYYY-MM.md`，以 0600 权限和 `O_EXCL` 写入（绝不
 覆盖）。退出码：0 成功，2 用法/数据错误（`--month`/`--commit` 非法、

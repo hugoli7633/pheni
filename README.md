@@ -301,6 +301,27 @@ pheni publish --month 2026-05                       # -> ./publish-2026-05.md
 pheni publish --month 2026-05 --topics ./topics.yaml --commit abc1234
 ```
 
+A complete `topics.yaml` example — both shapes are accepted: a mapping with a
+top-level `topics:` key, or a bare top-level list. `status` may be a status
+code or a ja/zh label; it is always rendered as the localised label, never as
+the code:
+
+```yaml
+topics:
+  - title_ja: 画面の読み上げ
+    title_zh: 屏幕朗读
+    status: submitted_to_company  # -> 会社に提出済み / 已提交公司
+    note_ja: 来週までに返答予定
+    note_zh: 下周前答复
+```
+
+```yaml
+# A bare top-level list works the same way:
+- title_ja: 画面の読み上げ
+  title_zh: 屏幕朗读
+  status: 会社に提出済み
+```
+
 The report is one Markdown file — a Japanese section built from
 `config/publish_template_ja.md`, then a Chinese section from
 `config/publish_template_zh.md` — with the month, per-status counts (labels
@@ -309,7 +330,9 @@ from the web locales), the topics you hand-wrote in `--topics` (a small YAML:
 naming the offending field, never a crash), the deployed commit hash (only
 with `--commit`, omitted otherwise) and a fixed footer on how data is handled.
 The index stores `updated_at` as a date only, so when the creation month of a
-ticket is not knowable the report says so and shows current totals only.
+ticket is not knowable the report says so and shows current totals only. Because
+the counts are cumulative up to the run date, the “current situation” heading
+names the month the report was actually generated in, not `--month`.
 
 `--out` defaults to `publish-YYYY-MM.md` and is written mode 0600 with
 `O_EXCL` (never overwritten). Exit codes: 0 ok, 2 usage/data error (bad

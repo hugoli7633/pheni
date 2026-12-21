@@ -108,3 +108,20 @@ def test_no_hash_in_any_output(data_dir, capsys):
         assert main(argv) == 0
         captured = capsys.readouterr()
         assert digest not in captured.out + captured.err
+
+
+def test_corrupt_database_is_one_line_exit_2(tmp_path, capsys):
+    # A damaged tickets.sqlite3 must not raise a traceback.
+    path = tmp_path / "data"
+    path.mkdir()
+    (path / TICKET_DB_NAME).write_bytes(b"this is definitely not sqlite")
+    for argv in (
+        _argv(path, "get", TICKET),
+        _argv(path, "stats"),
+        _argv(path, "set", TICKET, "closed"),
+    ):
+        assert main(argv) == 2
+        err = capsys.readouterr().err
+        lines = [line for line in err.splitlines() if line.strip()]
+        assert len(lines) == 1  # exactly one line, no traceback
+        assert "Traceback" not in err
