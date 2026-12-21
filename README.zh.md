@@ -3,19 +3,19 @@
 本文为 [README.md](README.md) 的中文译本，如有出入以英文版为准。
 
 面向劳动者过半数代表的隐私优先受理助手。
-成员匿名描述问题；フェニ酱 帮助将其整理成一份脱敏摘要，
-经成员确认后才会保存。
+社员匿名描述问题；フェニ酱 帮助将其整理成一份脱敏摘要，
+经社员确认后才会保存。
 
 - 需求文档：[PROJECT_SPEC.md](PROJECT_SPEC.md)
 - 贡献者与 agent 的规则：[CLAUDE.md](CLAUDE.md)
-- 状态：**P1**（状态机、Web UI、age 加密存储、工单）
+- 状态：**P0–P4 已全部实现**（状态机、带 Guard 的 Web UI、age 加密存储、受理编号、代表 CLI、反馈 → 公开 GitHub issue）
 
 ## 隐私约束（由 `tests/privacy/` 强制执行）
 
 1. 不记录身份：不登录，不存姓名/邮箱。IP 只以内存中的 HMAC 形式存在，使用每日轮换的随机盐值。
 2. 原始对话只存在于进程内存中，并在会话结束、空闲超时、最大存活时间和关停时被清除。
 3. 日志只包含事件类型、耗时和错误码。访问日志（access log）是关闭的。
-4. 只保存经成员确认的脱敏摘要，用公钥做 age 加密（P1）。例外（2026-12-16 所有者决定，见 [PROJECT_SPEC §1](PROJECT_SPEC.md)）：对系统的反馈（kind=feedback）经本地 LLM 脱敏，成员在确认页被告知会公开并确认后，不加密，以明文作为公开 GitHub issue 发布（标签 `member-feedback`），只含确认后的脱敏文本及其语言。
+4. 只保存经社员确认的脱敏摘要，用公钥做 age 加密（P1）。例外（2026-12-16 所有者决定，见 [PROJECT_SPEC §1](PROJECT_SPEC.md)）：对系统的反馈（kind=feedback）经本地 LLM 脱敏，社员在确认页被告知会公开并确认后，不加密，以明文作为公开 GitHub issue 发布（标签 `member-feedback`），只含确认后的脱敏文本及其语言。
 5. 聊天服务不调用任何外部 AI；其唯一的出站流量是所配置的本地 OpenAI 兼容 endpoint。例外（见 [PROJECT_SPEC §1](PROJECT_SPEC.md)）：作为公开 GitHub issue 发布的系统反馈是公开的，维护者和 coding AI 可能阅读；聊天服务本身仍不调用任何外部 AI，其唯一的另一处出站流量是 GitHub API，只用于发布这些 issue。
 6. 每个页面都显示已部署的 commit hash。
 
@@ -26,15 +26,15 @@ app/
   config.py        settings from env vars
   logs.py          privacy log filter (event / duration_ms / error_code only)
   version.py       deployed commit hash
-  guard/           guard harness; P0: daily-salted IP hashing
-  task/            state machine (P1); P0: in-memory session store
+  guard/           guard harness: access code, rate limits, circuit breaker, off-topic checks
+  task/            state machine; in-memory session store
   llm/             OpenAI-compatible client, egress allowlist, input wrapping
   storage/         age encryption, outbox, ticket index, submit hook, feedback-issue queue, GitHub issues client
   web/             FastAPI + Jinja2 + HTMX pages; locales/ (UI text), static/ (vendored htmx)
 scripts/           dev_run.sh, throwaway dev key + decrypt helpers
-prompts/           public per-state prompts (P1)
+prompts/           public per-state prompts
 config/            limits / categories / announcements tables
-cli/               representative's offline tools (P3)
+cli/               representative's offline tools
 deploy/            caddy (no access log), macos, linux
 tests/privacy/     privacy constraint tests (protected, see CLAUDE.md)
 tests/unit/        everything else
@@ -93,11 +93,11 @@ python -m app
    完全没有密钥时：`PHENI_DEV_FAKE_STORAGE=1 scripts/dev_run.sh` 会把提交
    保存在内存中，并显示黄色的 DEV 横幅。
 4. 在浏览器中：「意見を伝える」→ 描述一件事 → 回答追问 → 查看脱敏摘要
-   （可以试试带备注的「修正する」）→ 「この内容で送信する」→ 记下工单号。
+   （可以试试带备注的「修正する」）→ 「この内容で送信する」→ 记下受理编号。
    然后用「進捗を確認する」输入该编号会显示 受付済み。流程中途停掉模型
    服务器，可以看到降级的静态表单。
 5. 检查保存了什么。只存在 `data/dev/outbox/*.age`（密文）和
-   `data/dev/tickets.sqlite3`（工单哈希 → 状态、日期）。用**测试**身份
+   `data/dev/tickets.sqlite3`（受理编号哈希 → 状态、日期）。用**测试**身份
    解密：
 
    ```sh
@@ -105,12 +105,13 @@ python -m app
    # or: age -d -i data/dev-keys/age-identity.key data/dev/outbox/<file>.age
    ```
    你得到 `{"schema", "ticket", "kind", "category", "summary", "degraded",
-   "date"}`，没有任何成员逐字输入的内容。
+   "date"}`，没有任何社员逐字输入的内容。
 6. 清理：`rm -rf data/dev data/dev-keys`。
 
 生产环境在 Caddy 之后以 HTTPS 运行 `python -m app`，使用
 `PHENI_COOKIE_SECURE=1`（默认值）和代表的真实公钥；没有有效的
-`PHENI_AGE_RECIPIENTS` 时会拒绝启动。
+`PHENI_AGE_RECIPIENTS` 时会拒绝启动；生产模式下没有配置好的访问码
+（`PHENI_DATA_DIR/access_code.json`，见 `docs/handover.md` §4.8）也会拒绝启动。
 
 ### Web 层说明
 
@@ -118,17 +119,18 @@ python -m app
   （内置副本，SRI 锁定，见 `app/web/static/VENDOR.md`）只替换 `<main>`。
   htmx 的历史缓存是关闭的，因此不会有页面快照进入 `localStorage`。
 - Session id 存放在 `HttpOnly; SameSite=Strict; Secure` 的 cookie 中，
-  只在成员选定选项后才设置。每个 POST 都会检查同源
+  只在社员选定选项后才设置。每个 POST 都会检查同源
   （`Sec-Fetch-Site` / `Origin`）并携带 HMAC CSRF token。响应为
   `Cache-Control: no-store`，并带严格的 CSP（仅 `'self'`）。
-- 双语（日语 / 简体中文）：成员在开始页选择语言（默认取
+- 双语（日语 / 简体中文）：社员在开始页选择语言（默认取
   `Accept-Language`，否则取 `PHENI_LANG`）。该选择保存在内存会话中；在
   会话存在之前，按下切换按钮会设置一个只含 `ja` 或 `zh` 的 `pheni_lang`
   cookie。UI 文案在 `app/web/locales/{ja,zh}.yaml`（键相同，有测试检查），
-  提示词在 `prompts/`（ja）和 `prompts/zh/`。保存的摘要是成员所选的语言，
+  提示词在 `prompts/`（ja）和 `prompts/zh/`。保存的摘要是社员所选的语言，
   提交 JSON 中以 `lang` 记录。
-- Guard（访问码、限流、熔断器）在 `app/web/guard_hook.py` 处接入（P2）；
-  P1 放行一切。
+- Guard（访问码、限流、熔断器）在 `app/web/guard_hook.py` 处接入：
+  `python -m app` 使用真实的 Guard 链（`app.guard.GuardChain`）；
+  `AllowAll` 只用于测试。
 
 ## 代表 CLI
 
@@ -153,7 +155,7 @@ pheni decrypt --in ~/pheni-work/inbox --identity ~/.config/pheni/age-identity.ke
   --out ~/pheni-work/decrypted   # must be outside any git working tree
 ```
 
-输出：`submissions.jsonl`（每行一条已确认摘要，按日期、工单排序），以及
+输出：`submissions.jsonl`（每行一条已确认摘要，按日期、受理编号排序），以及
 `summary.txt`（按 kind / category / lang / degraded 的计数）和
 `sources.json`（记录 id → 来源的 `.age` 文件名，这样 `pheni feedback done`
 才能指出要删除的 Drive 文件；仅本地使用，绝不外传）。全部以 0600 权限
@@ -169,9 +171,9 @@ schema 校验失败（版本 1 和 2）的文件只按文件名报告、计数�
 读取 `pheni decrypt` 生成的 `submissions.jsonl`，请求**本地** LLM（与聊天
 服务相同的 `PHENI_LLM_BASE_URL` / `PHENI_LLM_MODEL` / `PHENI_LLM_API_KEY`
 配置和出站白名单——绝不调用托管 AI）按类别把近似重复的意见合并成主题。
-每次调用至多 20 条摘要一批；返回的工单 id 会与输入校验，计数据此重新
+每次调用至多 20 条摘要一批；返回的受理编号会与输入校验，计数据此重新
 计算。如果 LLM 不可用或返回非法 JSON，报告会优雅降级：该类别照常列出
-但不含主题，并标记 `(LLM unavailable: themes not generated)`。降级（成员
+但不含主题，并标记 `(LLM unavailable: themes not generated)`。降级（社员
 手写、未经 LLM 脱敏）的提交会在报告中标出，供你优先审阅。
 
 ```sh
@@ -192,7 +194,7 @@ pheni summarize --in ~/pheni-work/decrypted --kind feedback --lang zh --out ~/ph
 聊天服务仍然无法触及托管 AI（`tests/unit/test_cli_draft.py`、
 `tests/privacy/test_c5_no_external_ai.py`）。
 
-原始的 `summary_report.md` 总会列出工单 id，所以先做一份可分享的副本，
+原始的 `summary_report.md` 总会列出受理编号，所以先做一份可分享的副本，
 读完后再从该副本起草：
 
 ```sh
@@ -207,7 +209,7 @@ pheni draft --in ~/pheni-work/decrypted/summary_report.share.md --kind letter --
 - **发送内容：** 模型 id、`max_tokens`、公开系统提示词
   `prompts/draft/<lang>.md`，以及一条把报告作为数据放在
   `<summary_report>` … `</summary_report>` 之间的用户消息。仅此而已。
-- **在任何网络调用之前拒绝（退出码 2）：** 任何规范化后形似工单 id、
+- **在任何网络调用之前拒绝（退出码 2）：** 任何规范化后形似受理编号、
   电子邮件地址、电话号码、summarize 回退标记、`<summary_report>` 分隔符
   的内容，或超过 64 KiB 的报告。错误只列出类别和行号，绝不输出匹配到的
   文本。
@@ -228,7 +230,7 @@ pheni draft --in ~/pheni-work/decrypted/summary_report.share.md --kind letter --
 的意见书。退出码：0 成功（`--dry-run` 和回答 N 也算），1 API 失败（401/403、
 429、5xx、超时/网络、拒绝各对应一条消息），2 用法或数据错误。
 
-### `pheni feedback` —— 加密的成员反馈 → 本地 agent 任务简报
+### `pheni feedback` —— 加密的社员反馈 → 本地 agent 任务简报
 
 本命令现在只处理**加密的**系统反馈（kind=feedback）：降级反馈（LLM 不可用时
 使用的静态表单，未经 LLM 脱敏），以及 2026-12-16 之前已加密保存的反馈。它把
@@ -250,10 +252,10 @@ pheni feedback done ~/pheni-work/decrypted <id> [--yes]     # delete after handl
 `.age` 文件名（来自 `sources.json`）。退出码：0 成功，1 `done` 被取消，
 2 用法/数据错误。
 
-### `pheni ticket` —— 针对工单索引的状态操作
+### `pheni ticket` —— 针对受理编号索引的状态操作
 
-直接操作聊天服务的 `tickets.sqlite3`（只有工单哈希 → 状态）；对话内容
-绝不会到达这里，工单哈希也绝不会被打印。
+直接操作聊天服务的 `tickets.sqlite3`（只有受理编号哈希 → 状态）；对话内容
+绝不会到达这里，受理编号哈希也绝不会被打印。
 
 ```sh
 # DB location: --data-dir, else $PHENI_DATA_DIR, else ./data (tickets.sqlite3).
@@ -265,15 +267,14 @@ pheni ticket stats                         # counts per status only
 ```
 
 状态：`received`、`discussing`、`submitted_to_company`、`answered`、
-`closed`。退出码：0 成功，2 用法/数据错误。`draft` 之后会沿用同样的
-子命令结构。
+`closed`。退出码：0 成功，2 用法/数据错误。
 
 ### `pheni publish` —— 每月公开进度报告
 
-生成代表面向**全体**成员发布的 Markdown 报告（PROJECT_SPEC §7）。报告中
-的一切都是公开的，因此绝不包含工单 id、工单哈希、摘要或比月份更精细的
+生成代表面向**全体**社员发布的 Markdown 报告（PROJECT_SPEC §7）。报告中
+的一切都是公开的，因此绝不包含受理编号、受理编号哈希、摘要或比月份更精细的
 日期；1–2 的计数显示为 `3件未満 / 少于3件`（0 显示为 0），这样小数字
-绝不会锁定到某一位成员。工单索引以只读方式打开（`mode=ro`），因此发布
+绝不会锁定到某一位社员。受理编号索引以只读方式打开（`mode=ro`），因此发布
 绝不会修改数据库。不调用 LLM。
 
 ```sh
@@ -307,7 +308,7 @@ topics:
 专题（一个小 YAML：`{title_ja, title_zh, status, note_ja, note_zh}`；
 文件格式错误时退出码 2 并指出出错的字段，绝不崩溃）、已部署的 commit
 hash（仅在提供 `--commit` 时显示，否则省略），以及关于数据处理的固定
-页脚。索引只按日期存储 `updated_at`，因此当某工单的创建月份无从
+页脚。索引只按日期存储 `updated_at`，因此当某受理编号的创建月份无从
 得知时，报告会说明这一点，并只显示当前总计。由于计数是截至运行当天的累计，
 「当前状况」标题显示的是报告实际生成时所在的月份，而不是 `--month`。
 
@@ -328,7 +329,7 @@ PHENI_PRIVACY_STRICT=1 uv run pytest tests/privacy   # release gate: pending che
 
 ### 待实现的隐私检查
 
-需要后续阶段代码（age 加密、工单索引、状态机、限流器……）的检查以
+需要后续阶段代码（age 加密、受理编号索引、状态机、限流器……）的检查以
 `@pytest.mark.pending(phase=..., constraint=..., reason=...)` 的形式放在
 `tests/privacy/test_pending.py` 中。它们会列在每次运行末尾的
 **PENDING privacy constraints** 部分。`tests/privacy/` 下的任何其他 skip
@@ -336,7 +337,7 @@ PHENI_PRIVACY_STRICT=1 uv run pytest tests/privacy   # release gate: pending che
 
 ## CI
 
-`.github/workflows/ci.yml` 在每个 PR 上运行三个 job：`lint`（ruff）、
-`unit` 和 `privacy`。在 `main` 的分支保护规则中把 `privacy`（以及其他）
-标记为必需的状态检查。`.github/CODEOWNERS` 会把对 `tests/privacy/` 的
+`.github/workflows/ci.yml` 在每个 pull request 上运行五个 job：`lint`（ruff）、
+`unit`、`privacy`、`privacy-scope` 和 `e2e`（无头 Chromium）。在 `main` 的分支
+保护规则中把 `privacy`（以及其他）标记为必需的状态检查。`.github/CODEOWNERS` 会把对 `tests/privacy/` 的
 改动路由给代表审核。

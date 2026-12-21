@@ -8,7 +8,7 @@ anonymised summary that the member confirms before anything is kept.
 
 - Requirements: [PROJECT_SPEC.md](PROJECT_SPEC.md)
 - Rules for contributors and agents: [CLAUDE.md](CLAUDE.md)
-- Status: **P1** (state machine, web UI, age-encrypted storage, tickets)
+- Status: **P0–P4 implemented** (state machine, web UI with guard, age-encrypted storage, tickets, representative CLI, feedback → public GitHub issues)
 
 ## Privacy constraints (enforced by `tests/privacy/`)
 
@@ -26,15 +26,15 @@ app/
   config.py        settings from env vars
   logs.py          privacy log filter (event / duration_ms / error_code only)
   version.py       deployed commit hash
-  guard/           guard harness; P0: daily-salted IP hashing
-  task/            state machine (P1); P0: in-memory session store
+  guard/           guard harness: access code, rate limits, circuit breaker, off-topic checks
+  task/            state machine; in-memory session store
   llm/             OpenAI-compatible client, egress allowlist, input wrapping
   storage/         age encryption, outbox, ticket index, submit hook, feedback-issue queue, GitHub issues client
   web/             FastAPI + Jinja2 + HTMX pages; locales/ (UI text), static/ (vendored htmx)
 scripts/           dev_run.sh, throwaway dev key + decrypt helpers
-prompts/           public per-state prompts (P1)
+prompts/           public per-state prompts
 config/            limits / categories / announcements tables
-cli/               representative's offline tools (P3)
+cli/               representative's offline tools
 deploy/            caddy (no access log), macos, linux
 tests/privacy/     privacy constraint tests (protected, see CLAUDE.md)
 tests/unit/        everything else
@@ -111,7 +111,9 @@ its public half is ever configured on a server.
 
 Production runs `python -m app` behind Caddy over HTTPS with
 `PHENI_COOKIE_SECURE=1` (the default) and the representative's real public
-key; it refuses to start without a valid `PHENI_AGE_RECIPIENTS`.
+key; it refuses to start without a valid `PHENI_AGE_RECIPIENTS`, and in
+production mode also refuses to start without a configured access code
+(`PHENI_DATA_DIR/access_code.json`, see `docs/handover.md` §4.8).
 
 ### Web layer notes
 
@@ -130,7 +132,8 @@ key; it refuses to start without a valid `PHENI_AGE_RECIPIENTS`.
   `prompts/` (ja) and `prompts/zh/`. The saved summary is in the member's
   language and the submission JSON records it as `lang`.
 - Guard (access code, rate limits, circuit breaker) plugs in at
-  `app/web/guard_hook.py` (P2); P1 allows everything.
+  `app/web/guard_hook.py`: `python -m app` runs the real chain
+  (`app.guard.GuardChain`); `AllowAll` is only for tests.
 
 ## Representative CLI
 
@@ -284,8 +287,7 @@ pheni ticket stats                         # counts per status only
 ```
 
 Statuses: `received`, `discussing`, `submitted_to_company`, `answered`,
-`closed`. Exit codes: 0 ok, 2 usage/data error. `draft` follows the same
-subcommand structure later.
+`closed`. Exit codes: 0 ok, 2 usage/data error.
 
 ### `pheni publish` — the monthly public progress report
 
@@ -360,7 +362,8 @@ switched off quietly.
 
 ## CI
 
-`.github/workflows/ci.yml` runs three jobs on every PR: `lint` (ruff),
-`unit` and `privacy`. Mark `privacy` (and the others) as required status
+`.github/workflows/ci.yml` runs five jobs on every pull request: `lint`
+(ruff), `unit`, `privacy`, `privacy-scope` and `e2e` (headless Chromium).
+Mark `privacy` (and the others) as required status
 checks in the branch protection rule for `main`. `.github/CODEOWNERS`
 routes changes to `tests/privacy/` to the representative.
