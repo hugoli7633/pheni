@@ -145,7 +145,7 @@ class ClientAddressResolver:
 
 class IpSessionQuotaLayer:
     """Slot 2: at most ``sessions_per_ip_hash_per_day`` new opinion / feedback
-    sessions per client-address hash per (UTC) day."""
+    sessions per client-address hash per (JST) day."""
 
     name = "ip_rate"
 

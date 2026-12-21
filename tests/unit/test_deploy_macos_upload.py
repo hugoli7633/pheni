@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from app.storage.feedback_issues import JST
+from app.jst import JST
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MACOS_DIR = REPO_ROOT / "deploy" / "macos"

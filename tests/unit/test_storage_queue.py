@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app.storage.feedback_issues import JST
+from app.jst import JST
 from app.storage.queue import AGE_MAGIC, EncryptedOutbox, Uploader
 
 FAKE_CIPHERTEXT = AGE_MAGIC + b"\n-> X25519 fake\ncontents\n"

@@ -187,7 +187,7 @@ def test_quota_counts_only_new_opinion_and_feedback_sessions(captured):
     for _ in range(5):
         assert run(layer.check(_ctx("start", None, entry="opinion"))) is None
     assert "event=guard.ip_unknown" in captured.getvalue()
-    # Next UTC day: new salt, counters cleared.
+    # Next day: new salt, counters cleared.
     clock.now += timedelta(days=1)
     assert run(layer.check(_ctx("start", hasher.hash_ip(CLIENT), entry="opinion"))) is None
 

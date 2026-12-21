@@ -12,6 +12,7 @@ import pytest
 from pyrage import x25519
 
 from app.config import StorageSettings
+from app.jst import JST
 from app.storage import (
     AgeSubmitHook,
     StorageConfigError,
@@ -19,7 +20,6 @@ from app.storage import (
     build_storage,
     normalize_ticket_id,
 )
-from app.storage.feedback_issues import JST
 from app.storage.queue import EncryptedOutbox
 from app.storage.tickets import TicketIndex
 from app.task import Submission, SubmissionKind

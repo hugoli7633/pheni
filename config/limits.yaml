@@ -3,7 +3,7 @@
 # variable PHENI_LIMIT_<SECTION>_<KEY>, e.g. PHENI_LIMIT_INPUT_MAX_MESSAGE_CHARS=600.
 rate:
   per_session_seconds_between_messages: 3
-  # New opinion / feedback sessions per client-address hash per UTC day
+  # New opinion / feedback sessions per client-address hash per JST day
   # (status lookups are not counted). Members behind one shared company IP
   # share this number: raise it here or with
   # PHENI_LIMIT_RATE_SESSIONS_PER_IP_HASH_PER_DAY. 0 disables it.

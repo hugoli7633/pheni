@@ -28,7 +28,7 @@ class LimitsConfigError(ValueError):
 @dataclass(frozen=True)
 class RateLimits:
     per_session_seconds_between_messages: float = 3.0
-    # New opinion / feedback sessions per client-address hash per UTC day
+    # New opinion / feedback sessions per client-address hash per JST day
     # (app.guard.ip_rate). 0 disables the per-IP quota.
     sessions_per_ip_hash_per_day: int = 20
 
