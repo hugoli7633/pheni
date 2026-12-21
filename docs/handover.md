@@ -89,10 +89,11 @@ eval "$(uv run python scripts/dev_keygen.py)"
 
 第 1–3 步（解密、汇总、起草）在**你自己的电脑**上运行（不在 Mac mini 上）。
 第 4、5 步（票号、发布）直接读写聊天服务的 `tickets.sqlite3`，它只在 Mac mini
-的 `$PHENI_DATA_DIR` 下，所以要登录到 mini 上运行；普通终端不会加载
-`~/.config/pheni/pheni.env`，先 `set -a; . ~/.config/pheni/pheni.env; set +a`
-（或给命令加 `--data-dir`）。都在仓库目录中执行，用 `uv run pheni ...` 或直接
-使用已安装的 `pheni`。
+的 `$PHENI_DATA_DIR`（`~/.local/share/pheni`）下，所以要登录到 mini 上运行；
+普通终端不会加载 `~/.config/pheni/pheni.env`，给这两步的命令加
+`--data-dir ~/.local/share/pheni` 即可（不要把整个 env 文件 source 进终端——
+那会把 GitHub token 等配置导出给之后运行的所有程序）。都在仓库目录中执行，
+用 `uv run pheni ...` 或直接使用已安装的 `pheni`。
 
 ### 第 1 步：解密
 
@@ -179,10 +180,10 @@ ANTHROPIC_API_KEY="$(security find-generic-password -a "$USER" -s pheni-anthropi
 
 ```sh
 # 数据库位置：--data-dir，否则 $PHENI_DATA_DIR，否则 ./data（tickets.sqlite3）。
-uv run pheni ticket stats                            # 各状态的计数
-uv run pheni ticket get ABCD-EFGH-JKMN               # 打印状态码 + 日/中标签
-uv run pheni ticket set ABCD-EFGH-JKMN closed        # 更新状态
-uv run pheni ticket set ABCD-EFGH-JKMN 会社に提出済み  # 日/中状态标签是别名
+uv run pheni ticket --data-dir ~/.local/share/pheni stats                            # 各状态的计数
+uv run pheni ticket --data-dir ~/.local/share/pheni get ABCD-EFGH-JKMN               # 打印状态码 + 日/中标签
+uv run pheni ticket --data-dir ~/.local/share/pheni set ABCD-EFGH-JKMN closed        # 更新状态
+uv run pheni ticket --data-dir ~/.local/share/pheni set ABCD-EFGH-JKMN 会社に提出済み  # 日/中状态标签是别名
 ```
 
 状态取值：`received`（受理）、`discussing`（讨论中）、`submitted_to_company`
@@ -192,8 +193,8 @@ uv run pheni ticket set ABCD-EFGH-JKMN 会社に提出済み  # 日/中状态标
 ### 第 5 步：发布每月公开报告
 
 ```sh
-uv run pheni publish --month 2026-05                        # -> ./publish-2026-05.md
-uv run pheni publish --month 2026-05 --topics ./topics.yaml --commit abc1234
+uv run pheni publish --month 2026-05 --data-dir ~/.local/share/pheni                  # -> ./publish-2026-05.md
+uv run pheni publish --month 2026-05 --topics ./topics.yaml --commit abc1234 --data-dir ~/.local/share/pheni
 ```
 
 生成面向全体社员的 Markdown 报告（日文段用 `config/publish_template_ja.md`，
@@ -322,11 +323,12 @@ Caddy 进程也要设同一个值，维护页页脚才会显示）。
 ```sh
 launchctl kickstart -k gui/$(id -u)/com.pheni.app
 launchctl kickstart -k gui/$(id -u)/com.pheni.caddy
-launchctl kickstart -k gui/$(id -u)/com.pheni.llm
-launchctl kickstart -k gui/$(id -u)/com.pheni.upload
+launchctl kickstart -k gui/$(id -u)/com.pheni.llm   # 只在模型异常时才需要
 ```
 
-四个 job 都不在时，重跑 `install.sh`（幂等）。
+`com.pheni.llm` 只在模型异常时才需要；重启后加载模型期间，应用用熔断器走静态表单。
+`com.pheni.upload` 是定时任务（每 5 分钟），不是常驻服务，不在上表里——kickstart
+它会立即多触发一次上传。四个 job 都不在时，重跑 `install.sh`（幂等）。
 
 ### 4.7 日志
 
@@ -486,7 +488,7 @@ gh label create member-feedback --repo hugoli7633/pheni \
 
 - **断电恢复（已决定：关闭 FileVault 并启用自动登录）**（checklist §1）：
   per-user LaunchAgent（`gui/$UID`）只在用户登录后启动，所以已选择关闭
-  FileVault 并启用自动登录：断电后机器能在没人场时完全自动恢复。代价是静态盘
+  FileVault 并启用自动登录：断电后即使没人在场，机器也能自动恢复。代价是静态盘
   保护变弱——磁盘上除 outbox 密文和只含哈希的票号索引外，还有明文的 age 公钥、
   0600 env 文件、日志等（对话内容始终不落盘）。UPS 减少意外断电次数。
 - 重启后先确认已自动登录、四个 LaunchAgent 都在，再检查状态（见 §4.5），然后才
