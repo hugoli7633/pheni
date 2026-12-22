@@ -16,12 +16,14 @@ from app.config import Settings
 from app.logs import PrivacyFilter, configure_logging, log_event
 from app.web.main import create_app
 
+from ._util import LOG_TIME_RE
+
 SECRET = "上司の田中さんに毎日残業を強要されています secret-content-7f3a"
 SECRET_ASCII = "my boss shouts at me secret-content-91be"
 IPV4 = "203.0.113.77"
 IPV6 = "2001:db8::beef"
 LINE_RE = re.compile(
-    r"^\S+ \S+ (?:DEBUG|INFO|WARNING|ERROR|CRITICAL) [\w.]+ "
+    rf"^{LOG_TIME_RE} (?:DEBUG|INFO|WARNING|ERROR|CRITICAL) [\w.]+ "
     r"event=[a-z][a-z0-9_.]*(?: duration_ms=[0-9.]+)?(?: error_code=[A-Za-z][A-Za-z0-9_]*)?$"
 )
 

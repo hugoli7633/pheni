@@ -9,6 +9,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 APP_DIR = REPO_ROOT / "app"
 
+# How a log line starts: "2026-12-22 14:05:09,123", or a Japan-time hour with
+# nothing finer, "2026-12-22T14:00+09:00". No other field may stand there.
+LOG_TIME_RE = r"(?:\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3}|\d{4}-\d\d-\d\dT\d\d:00\+09:00)"
+
 
 def app_python_files() -> Iterator[Path]:
     yield from sorted(APP_DIR.rglob("*.py"))
