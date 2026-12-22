@@ -82,8 +82,8 @@ member the URL. Every item is either a command to run or a thing to verify.
   addresses. Do the one-time end-to-end check in `funnel.md` → "Client
   address".
 - [ ] A members' **access code is set** (the app refuses to start without one):
-  `uv run python -m app.guard.access_code show` says `access code: set`. Only
-  its hash is on disk; set / rotate it as in `docs/handover.md` §4.8.
+  `uv run python -m app.guard.access_code --data-dir ~/.local/share/pheni show`
+  (the app's `PHENI_DATA_DIR`) says `access code: set`. Only its hash is on disk; set / rotate it as in `docs/handover.md` §4.8.
 
 ## 4. Storage outbox (PROJECT_SPEC §6)
 

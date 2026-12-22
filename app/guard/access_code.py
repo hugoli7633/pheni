@@ -30,7 +30,8 @@ Rotation is a manual representative action (there is no schedule)::
     python -m app.guard.access_code show       # is a code set, since when, grace status
 
 ``set`` never takes the code from argv (argv shows up in ``ps`` and shell
-history) and never prints it. ``--data-dir`` overrides PHENI_DATA_DIR.
+history) and never prints it. ``set`` and ``show`` need the app's data directory:
+``--data-dir DIR`` (before the command), else PHENI_DATA_DIR; there is no default.
 
 Members type the code with whatever keyboard / IME they have, so codes are
 normalised before hashing: NFKC (full-width -> ASCII), case-folded, spaces and
@@ -66,6 +67,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from app.guard.data_dir import cli_data_dir
 from app.logs import log_event
 from app.web.guard_hook import GuardDecision
 
@@ -603,18 +605,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     sub.add_parser("generate", help="print a random code to hand out (does not set it)")
     args = p.parse_args(argv)
-    data_dir: Path = args.data_dir or Path(os.environ.get("PHENI_DATA_DIR") or "data")
 
     if args.cmd == "generate":
         print(generate_code())
         print(
-            "Not set yet. To use it: python -m app.guard.access_code set (paste it at the prompt).",
+            "Not set yet. To use it: python -m app.guard.access_code --data-dir DIR set "
+            "(paste it at the prompt).",
             file=sys.stderr,
         )
         return 0
 
+    data_dir = cli_data_dir(args.data_dir)
+    if data_dir is None:
+        return 2
     now = datetime.now(UTC)
     if args.cmd == "show":
+        print(f"file: {data_dir / ACCESS_FILE}")
         try:
             config = read_access_file(data_dir)
         except AccessCodeFileError as e:
@@ -644,6 +650,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (EOFError, KeyboardInterrupt):
         print("not changed", file=sys.stderr)
         return 1
+    print(f"written: {data_dir / ACCESS_FILE}")
     print("\n".join(_describe(config, now)))
     return 0
 

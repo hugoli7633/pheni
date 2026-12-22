@@ -18,7 +18,8 @@ Change the switches with the CLI (atomic write)::
     python -m app.guard.control set pause_new_sessions on
     python -m app.guard.control reset
 
-``--data-dir`` overrides PHENI_DATA_DIR (default ``data``).
+They need the app's data directory: ``--data-dir DIR`` (before the command), else
+PHENI_DATA_DIR; there is no default.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from app.guard.data_dir import cli_data_dir
 from app.logs import log_event
 
 logger = logging.getLogger("app.guard")
@@ -183,12 +185,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub.add_parser("reset", help="all switches off (normal mode)")
     args = p.parse_args(argv)
 
-    data_dir: Path = args.data_dir or Path(os.environ.get("PHENI_DATA_DIR") or "data")
+    data_dir = cli_data_dir(args.data_dir)
+    if data_dir is None:
+        return 2
     try:
         current = read_control_strict(data_dir)
     except ControlFileError as e:
         if args.cmd == "show":
-            print(f"control.json is malformed ({e.code}); the app runs in normal mode")
+            print(f"{data_dir / CONTROL_FILE} is malformed ({e.code}); the app runs in normal mode")
             return 1
         print(f"control.json was malformed ({e.code}); rewriting it", file=sys.stderr)
         current = NORMAL
@@ -200,6 +204,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     elif args.cmd == "reset":
         current = NORMAL
         write_control(data_dir, current)
+    print(f"{'file' if args.cmd == 'show' else 'written'}: {data_dir / CONTROL_FILE}")
     for name in SWITCHES:
         print(f"{name}: {'on' if getattr(current, name) else 'off'}")
     return 0

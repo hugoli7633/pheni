@@ -532,7 +532,7 @@ def build_access(settings: Any, limits: GuardLimits) -> AccessCodeSource | None:
             return None
         raise AccessCodeConfigError(
             f"no usable access code in PHENI_DATA_DIR ({e.code}): run "
-            "`python -m app.guard.access_code set`, or PHENI_DEV_FAKE_STORAGE=1 "
+            "`python -m app.guard.access_code --data-dir DIR set`, or PHENI_DEV_FAKE_STORAGE=1 "
             "for local development"
         ) from None
     return source

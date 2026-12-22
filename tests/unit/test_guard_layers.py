@@ -163,6 +163,25 @@ def test_control_cli(tmp_path, capsys):
     assert parse_control((tmp_path / CONTROL_FILE).read_bytes()) == ControlFlags(read_only=True)
 
 
+def test_control_cli_needs_a_data_dir_and_prints_the_file(tmp_path, monkeypatch, capsys):
+    cwd, data = tmp_path / "cwd", tmp_path / "data"
+    cwd.mkdir()
+    data.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.delenv("PHENI_DATA_DIR", raising=False)
+    for argv in (["set", "maintenance", "on"], ["reset"], ["show"]):
+        assert main(argv) == 2
+        out = capsys.readouterr()
+        assert "--data-dir" in out.err and "maintenance:" not in out.out
+    assert list(cwd.iterdir()) == []
+    monkeypatch.setenv("PHENI_DATA_DIR", str(data))
+    assert main(["set", "maintenance", "on"]) == 0
+    out = capsys.readouterr().out
+    assert f"written: {data.resolve() / CONTROL_FILE}" in out and "maintenance: on" in out
+    assert main(["show"]) == 0
+    assert f"file: {data.resolve() / CONTROL_FILE}" in capsys.readouterr().out
+
+
 def _ctx(action: str, flags: ControlFlags = NORMAL, **form: str) -> GuardContext:
     return GuardContext(request=None, action=action, form=form, now=0.0, flags=flags)  # type: ignore[arg-type]
 
