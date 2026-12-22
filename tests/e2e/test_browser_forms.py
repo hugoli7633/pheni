@@ -161,7 +161,8 @@ def _check_focus_stays_in_notice(page, js: bool) -> None:  # type: ignore[no-unt
     rendering the background ``inert``; with JS, showModal() does it (and app.js
     drops the inert attributes).
     """
-    assert page.locator("[inert]").count() == (0 if js else 3)
+    # expect() retries: app.js takes over a moment after the notice appears.
+    sync_api.expect(page.locator("[inert]")).to_have_count(0 if js else 3)
     reached_close = False
     for _ in range(12):
         page.keyboard.press("Tab")
@@ -199,7 +200,7 @@ def test_member_can_post_every_form(server, browser, js):  # type: ignore[no-unt
     page.click("[data-guide-close]")  # JS: closes in place; no JS: GET /
     page.wait_for_selector("dialog", state="detached")
     assert _view(page) == "choose_entry"
-    assert page.locator("[inert]").count() == 0
+    sync_api.expect(page.locator("[inert]")).to_have_count(0)
 
     page.click('button[name="entry"][value="opinion"]')
     page.wait_for_selector('main[data-view="describe"]')
