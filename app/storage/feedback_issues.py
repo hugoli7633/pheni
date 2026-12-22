@@ -40,27 +40,23 @@ import unicodedata
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 from pathlib import Path
 from typing import Protocol
 
 from app.config import FEEDBACK_ISSUE_LABEL, SUPPORTED_LANGS, FeedbackIssueSettings
+from app.jst import today_jst
 from app.logs import log_event
 from app.storage.github_issues import GitHubIssueClient, valid_repo, valid_token
 
 logger = logging.getLogger("app.storage.feedback_issues")
 
 QUEUE_DIRNAME = "feedback-issues"
-JST = timezone(timedelta(hours=9), "JST")
 TITLE_PREFIX = "member feedback: "
 LANG_NAMES = {"ja": "日本語", "zh": "中文"}
 # Queue item keys. Nothing else may be written (tests/privacy).
 ITEM_KEYS = frozenset({"lang", "text"})
 MAX_TEXT_CHARS = 4000
-
-
-def today_jst() -> date:
-    return datetime.now(JST).date()
 
 
 # ---------------------------------------------------------------- rendering

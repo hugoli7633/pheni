@@ -18,16 +18,15 @@ import httpx
 import pytest
 
 from app.config import FEEDBACK_ISSUE_LABEL, FeedbackIssueSettings, load_settings
+from app.jst import JST, today_jst
 from app.logs import configure_logging
 from app.storage.feedback_issues import (
-    JST,
     FeedbackIssuePublisher,
     FeedbackIssueQueue,
     build_publisher,
     code_fence,
     neutralise,
     render_issue,
-    today_jst,
 )
 from app.storage.github_issues import (
     GitHubIssueClient,

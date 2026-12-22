@@ -1,7 +1,7 @@
 """Ticket index (PROJECT_SPEC.md §6): ticket-id hash -> status, nothing else.
 
 The raw ticket id and the conversation content are never stored here, only
-their sha256 hash, a status code, and a UTC date (no time of day, to reduce
+their sha256 hash, a status code, and a Japan-time date (no time of day, to reduce
 timing correlation).
 """
 
@@ -11,8 +11,9 @@ import hashlib
 import secrets
 import sqlite3
 import threading
-from datetime import UTC, datetime
 from pathlib import Path
+
+from app.jst import today_jst
 
 TICKET_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 TICKET_LENGTH = 12
@@ -27,7 +28,7 @@ def new_ticket_id() -> str:
 
 
 class TicketIndex:
-    """SQLite index storing only sha256(ticket id) -> status + UTC date."""
+    """SQLite index storing only sha256(ticket id) -> status + JST date."""
 
     def __init__(self, db_path: Path) -> None:
         # The web app calls this from FastAPI worker threads, so one shared
@@ -88,4 +89,4 @@ class TicketIndex:
 
     @staticmethod
     def _today() -> str:
-        return datetime.now(UTC).date().isoformat()
+        return today_jst().isoformat()

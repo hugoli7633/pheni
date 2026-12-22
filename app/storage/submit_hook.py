@@ -17,10 +17,11 @@ import json
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import date
 from pathlib import Path
 
 from app.config import StorageSettings
+from app.jst import today_jst
 from app.storage.crypto import ENV_RECIPIENTS, RecipientConfigError, encrypt, load_recipients
 from app.storage.feedback_issues import (
     FeedbackIssuePublisher,
@@ -47,10 +48,6 @@ _MAX_ID_ATTEMPTS = 5
 
 class StorageConfigError(RuntimeError):
     """Storage cannot start (e.g. no valid age public key configured)."""
-
-
-def _today_utc() -> date:
-    return datetime.now(UTC).date()
 
 
 def serialize_submission(submission: Submission, *, ticket_id: str, today: date) -> bytes:
@@ -82,7 +79,7 @@ class AgeSubmitHook:
         outbox: EncryptedOutbox,
         index: TicketIndex,
         *,
-        today: Callable[[], date] = _today_utc,
+        today: Callable[[], date] = today_jst,
         new_id: Callable[[], str] = new_ticket_id,
     ) -> None:
         if not recipients:

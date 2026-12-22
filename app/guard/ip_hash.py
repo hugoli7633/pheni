@@ -1,7 +1,7 @@
 """IP hashing with a daily-rotating, memory-only salt (privacy constraint 1).
 
 The raw IP is used once, as HMAC input, and never stored. The salt is random,
-lives only in this process, and is replaced when the UTC date changes, so
+lives only in this process, and is replaced when the date changes (00:00 JST), so
 hashes from different days cannot be linked and nothing survives a restart.
 """
 
@@ -11,23 +11,21 @@ import hashlib
 import hmac
 import secrets
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
+from app.jst import JST, now_jst
 
 
 class DailySaltIpHasher:
     __slots__ = ("_clock", "_day", "_salt")
 
-    def __init__(self, clock: Callable[[], datetime] = _utc_now) -> None:
+    def __init__(self, clock: Callable[[], datetime] = now_jst) -> None:
         self._clock = clock
         self._day: date | None = None
         self._salt = b""
 
     def _rotate_if_needed(self) -> None:
-        today = self._clock().astimezone(UTC).date()
+        today = self._clock().astimezone(JST).date()
         if today != self._day:
             self._salt = secrets.token_bytes(32)
             self._day = today

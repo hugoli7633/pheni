@@ -13,7 +13,7 @@ from collections.abc import Callable
 from datetime import date, datetime, time
 from pathlib import Path
 
-from app.storage.feedback_issues import JST
+from app.jst import JST
 
 AGE_MAGIC = b"age-encryption.org/v1"
 
