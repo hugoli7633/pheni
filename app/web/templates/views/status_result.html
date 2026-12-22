@@ -1,7 +1,10 @@
-<h1 data-autofocus tabindex="-1">{{ t.status.result_heading }}</h1>
+<h1{% if reply.ticket_status %} data-autofocus{% endif %} tabindex="-1">{{ t.status.result_heading }}</h1>
 {% if reply.ticket_status %}
 <p>{{ t.status.current }}：<strong class="status-label">{{ t.status.labels.get(reply.ticket_status, reply.ticket_status) }}</strong></p>
-{% else %}
-<p>{{ t.status.unknown }}</p>
-{% endif %}
 <p><a class="button" href="/">{{ t.common.back_home }}</a></p>
+{% else %}
+{# Not found or lookup failed (the error above says which): the session goes
+   on, try again. #}
+{% include "_ticket_form.html" %}
+{% include "_abandon.html" %}
+{% endif %}

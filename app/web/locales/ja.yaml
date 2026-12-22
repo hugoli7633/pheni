@@ -80,10 +80,13 @@ static_form:
   summary_hint: 最大 {max} 文字。
   category_legend: 分類
   next: 確認画面へ
+  written_heading: これまでに自分で書いた内容を見る（参考用）
+  written_hint: 参考用です。送信されるのは上の要約だけです。写すときは、人名・部署名・日付など、個人や出来事が特定できる情報を除いてください。会話が終わると、この内容は消去されます。
 
 confirm:
   heading: この内容で送ってよいですか
   intro: 代表に届くのは、下の要約と分類だけです。元の会話は保存されません。
+  intro_feedback: 代表に届くのは、下の要約だけです。元の会話は保存されません。
   intro_public_feedback: 公開されるのは、下の要約とその言語だけです。元の会話は保存されません。
   public_heading: 送信する前にお読みください
   public_notice:
@@ -99,6 +102,7 @@ confirm:
   revise_legend: 修正を依頼する
   revise_label: どこを直したいですか（任意）
   revise: 修正する
+  rewrite: 要約を書き直す
   revisions_left: あと {n} 回修正できます。
   no_revisions_left: これ以上は修正できません。送信するか、やめるかを選んでください。
   variant_legend: 妊娠・出産に関することを、どう書いて届けるか選んでください
@@ -131,7 +135,6 @@ status:
   hint: 例：ABCD-EFGH-JKMN
   submit: 確認する
   result_heading: 確認結果
-  unknown: この番号は見つかりませんでした。入力ミスがないか確認してください。
   current: 現在の状況
   labels:
     received: 受付済み
@@ -160,6 +163,8 @@ errors:
   TASK_INVALID_CATEGORY: 分類を選んでください。
   TASK_REVISION_LIMIT: これ以上は修正できません。
   TASK_SUBMIT_FAILED: 保存に失敗しました。少し待ってからもう一度「送信する」を押してください。
+  TASK_TICKET_NOT_FOUND: この番号は見つかりませんでした。入力ミスがないか確認して、もう一度入力してください。
+  TASK_STATUS_UNAVAILABLE: 現在、進捗を確認できません。番号が間違っているわけではありません。少し待ってから、もう一度お試しください。
   TASK_BUSY: 前の操作を処理中です。少しお待ちください。
   TASK_CHOICE_UNAVAILABLE: 表示されていた内容が古くなっていました。いまの内容を確認して、もう一度選んでください。
   WEB_CSRF: 画面の有効期限が切れました。もう一度操作してください。

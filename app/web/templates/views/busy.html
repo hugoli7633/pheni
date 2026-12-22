@@ -5,9 +5,5 @@
   <p>{{ lt.busy.body }}</p>
 </section>
 {% endfor %}
-{% if draft %}
-<label for="draft">{{ t.busy.draft_label }}</label>
-<textarea id="draft" rows="6" readonly>{{ draft }}</textarea>
-<p class="hint">{{ t.busy.draft_hint }}</p>
-{% endif %}
+{% include "_unsent.html" %}
 <p><a class="button" href="/">{{ t.busy.retry }}</a></p>

@@ -170,13 +170,16 @@ class ControlLayer:
         if flags.pause_new_sessions:
             if new_session:
                 return reject("GUARD_PAUSED", 503)
-            if action in ("view", "lang"):
+            if action in ("view", "lang", "access"):
                 ctx.notice_code = "GUARD_PAUSED"
         return None
 
 
 class SessionRateLayer:
-    """Token bucket per session: capacity 1, one token per interval."""
+    """Token bucket per session: capacity 1, one token per interval.
+
+    For requests that may reach the LLM, and for ticket lookups (a member may
+    try again in the same session)."""
 
     name = "session_rate"
 
@@ -185,7 +188,8 @@ class SessionRateLayer:
 
     async def check(self, ctx: GuardContext) -> GuardDecision | None:
         st = ctx.state
-        if st is None or not ctx.uses_llm or self.interval_s <= 0:
+        limited = ctx.uses_llm or ctx.action == "ticket"
+        if st is None or not limited or self.interval_s <= 0:
             return None
         st.bucket_tokens = min(1.0, st.bucket_tokens + (ctx.now - st.bucket_at) / self.interval_s)
         st.bucket_at = ctx.now

@@ -101,7 +101,7 @@ class View(StrEnum):
     CONFIRM_SUMMARY = "confirm_summary"  # show Reply.summary: confirm / revise / abandon
     STATIC_FORM = "static_form"  # degraded: member writes summary (+ picks category)
     ASK_TICKET = "ask_ticket"  # ticket id input
-    STATUS_RESULT = "status_result"  # show Reply.ticket_status (None = unknown ticket)
+    STATUS_RESULT = "status_result"  # Reply.ticket_status, or an error: ask again
     TICKET_ISSUED = "ticket_issued"  # show Reply.ticket_id: "save it, it cannot be recovered"
     FEEDBACK_SENT = "feedback_sent"  # public feedback queued for a GitHub issue; no ticket
     ENDED = "ended"  # abandoned / finished; session memory is gone
@@ -114,6 +114,9 @@ class ErrorCode(StrEnum):
     INVALID_CATEGORY = "TASK_INVALID_CATEGORY"
     REVISION_LIMIT = "TASK_REVISION_LIMIT"
     SUBMIT_FAILED = "TASK_SUBMIT_FAILED"
+    # Status lookup; the member stays on the page and can try again.
+    TICKET_NOT_FOUND = "TASK_TICKET_NOT_FOUND"
+    STATUS_UNAVAILABLE = "TASK_STATUS_UNAVAILABLE"
     BUSY = "TASK_BUSY"  # another event for this session is still being processed
     # keep_maternity asked for, but the page on screen is stale: the current
     # summary has no maternity variant. Nothing is submitted.
@@ -198,6 +201,9 @@ class Reply:
     # issue (LLM-anonymised, not degraded), not encrypted; the page must say
     # so before the member submits.
     public_feedback: bool = False
+    # Another event of this session is still being processed (LLM or storage
+    # call under way): the page says so instead of offering a form.
+    processing: bool = False
 
 
 # ---------------------------------------------------------------- state
@@ -312,12 +318,13 @@ class TaskEngine:
 
     def view(self, sid: str) -> Reply:
         """Current view of a session (e.g. on page reload)."""
-        return self._reply(self._state(sid))
+        st = self._state(sid)
+        return self._reply(st, processing=st.busy)
 
     async def handle(self, sid: str, event: Event) -> Reply:
         st = self._state(sid)
         if st.busy:
-            return self._reply(st, error=ErrorCode.BUSY)
+            return self._reply(st, error=ErrorCode.BUSY, processing=True)
         if isinstance(event, Abandon):
             return self._finish(sid, st)
         st.busy = True
@@ -584,6 +591,11 @@ class TaskEngine:
         if event.action == "abandon":
             return self._finish(sid, st)
         if event.action == "revise":
+            if st.degraded:
+                # The member edits their own text: the static form again,
+                # prefilled. No model call, so no note and no limit.
+                self._move(st, State.ANONYMIZE)
+                return self._reply(st)
             if st.revision_count >= self.limits.max_revisions:
                 return self._reply(st, error=ErrorCode.REVISION_LIMIT)
             note = event.note
@@ -592,9 +604,6 @@ class TaskEngine:
                 if err:
                     return self._reply(st, error=err)
             st.revision_count += 1
-            if st.degraded:
-                self._move(st, State.ANONYMIZE)  # static form again, prefilled
-                return self._reply(st)
             if note:
                 self._store.append(sid, ROLE_REVISION, note)
             return await self._anonymize(sid, st, revision_request=note or "")
@@ -649,15 +658,26 @@ class TaskEngine:
         )
 
     async def _on_ticket(self, sid: str, st: TaskState, event: TicketQuery) -> Reply:
+        """Unknown number or failed lookup: stay here, so that a typo does not
+        cost the session (and the access code). Never repeats the number."""
         ticket = event.ticket_id.strip()
+        if not ticket:
+            return self._reply(st, error=ErrorCode.EMPTY_INPUT)
+        if self._status_lookup is None:
+            return self._reply(st, error=ErrorCode.STATUS_UNAVAILABLE)
         status: str | None = None
-        if ticket and len(ticket) <= 128 and self._status_lookup is not None:
+        if len(ticket) <= 128:
             try:
                 status = await self._status_lookup.status(ticket)
             except Exception as e:  # noqa: BLE001
                 log_event(
                     logger, "task.status_failed", error_code=type(e).__name__, level=logging.WARNING
                 )
+                self._ensure_live(sid, st)
+                return self._reply(st, error=ErrorCode.STATUS_UNAVAILABLE, view=View.STATUS_RESULT)
+        if status is None:
+            self._ensure_live(sid, st)
+            return self._reply(st, error=ErrorCode.TICKET_NOT_FOUND, view=View.STATUS_RESULT)
         self._move(st, State.END)
         return Reply(
             state=State.END,

@@ -5,5 +5,5 @@
   <button type="button" class="copy" data-copy-target="ticket-id" data-copied-text="{{ t.ticket.copied }}" hidden>{{ t.ticket.copy_button }}</button>
   <p class="save-notice" role="alert"><strong>{{ t.ticket.save_notice }}</strong></p>
 </section>
-{% if flow != "feedback" %}<p>{{ t.ticket.how_to_use }}</p>{% endif %}
+<p>{{ t.ticket.how_to_use }}</p>
 <p><a class="button" href="/">{{ t.ticket.home }}</a></p>

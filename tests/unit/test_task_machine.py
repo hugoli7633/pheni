@@ -513,7 +513,7 @@ def test_degraded_feedback_and_opinions_never_reach_the_sink():
     assert hook.submissions[0].degraded
 
 
-def test_status_lookup_known_and_unknown_ticket_then_end():
+def test_status_lookup_known_ends_and_unknown_can_be_retried():
     llm = FakeLLM()
     engine, store, hook = make(llm)
     hook.tickets["tkt-1"] = "discussing"
@@ -521,11 +521,19 @@ def test_status_lookup_known_and_unknown_ticket_then_end():
     async def go(ticket):
         sid, _ = engine.start()
         await engine.handle(sid, ChooseEntry("status"))
-        return await engine.handle(sid, TicketQuery(ticket))
+        return sid, await engine.handle(sid, TicketQuery(ticket))
 
-    known, unknown = run(go(" tkt-1 ")), run(go("nope"))
-    assert known.view == View.STATUS_RESULT and known.ticket_status == "discussing"
-    assert unknown.ticket_status is None and unknown.ended
+    _, known = run(go(" tkt-1 "))
+    assert known.view == View.STATUS_RESULT and known.ticket_status == "discussing" and known.ended
+    assert len(store) == 0
+    sid, unknown = run(go("nope"))
+    assert unknown.view == View.STATUS_RESULT and unknown.ticket_status is None
+    assert unknown.error == ErrorCode.TICKET_NOT_FOUND and not unknown.ended
+    assert "nope" not in repr(unknown)
+    empty = run(engine.handle(sid, TicketQuery("  ")))
+    assert empty.error == ErrorCode.EMPTY_INPUT and not empty.ended
+    again = run(engine.handle(sid, TicketQuery("tkt-1")))
+    assert again.ticket_status == "discussing" and again.ended
     assert llm.calls == []  # STATUS never touches the LLM
     assert len(store) == 0
 
@@ -551,7 +559,9 @@ def test_status_lookup_failure_does_not_crash():
         return await engine.handle(sid, TicketQuery("x"))
 
     reply = run(go())
-    assert reply.ticket_status is None and reply.ended
+    # Not "no such number": the member would think it is wrong.
+    assert reply.error == ErrorCode.STATUS_UNAVAILABLE
+    assert reply.view == View.STATUS_RESULT and not reply.ended
 
 
 # ------------------------------------------------------------------ degrade
@@ -602,7 +612,7 @@ def test_degraded_session_stays_static_and_revise_reopens_form():
     rev, again = run(go())
     assert rev.state == State.ANONYMIZE and rev.view == View.STATIC_FORM
     assert rev.summary == SUMMARY  # prefilled with the member's own previous summary
-    assert rev.revisions_left == 2
+    assert rev.revisions_left == 3  # one's own text: not counted
     assert again.state == State.CONFIRM and again.category == "rules"
     assert llm.names() == ["clarify"]  # no further LLM calls once degraded
 

@@ -34,7 +34,7 @@ from app.guard.access_code import (
     rotate,
 )
 from app.guard.chain import GuardContext, build_guard
-from app.guard.control import NORMAL, ControlFlags, ControlSource
+from app.guard.control import NORMAL, ControlFlags, ControlSource, StaticControl
 from app.guard.limits import AccessCodeLimits, RateLimits
 from app.web.main import create_app
 from tests.unit.test_web_flow import (  # noqa: F401 - fixture
@@ -533,6 +533,31 @@ def test_ticket_lookup_is_behind_the_code(gated):
     assert view_of(r.text) == "ask_ticket"
     r = b.post("/ticket", {"ticket": "ABCD-EFGH-JKMN"})
     assert view_of(r.text) == "status_result"
+    # A retry needs the admitted session as well.
+    token = b.csrf
+    b.c.cookies.clear()
+    r = b.post("/ticket", {"ticket": "ABCD-EFGH-JKMN", "csrf": token or ""})
+    assert r.status_code == 403 and view_of(r.text) == "access_code"
+
+
+@pytest.mark.parametrize("lang", ["ja", "zh"])
+@pytest.mark.parametrize("switch", ["pause_new_sessions", "read_only"])
+def test_entry_choice_after_the_code_says_what_is_closed(gated, tmp_path, switch, lang):
+    b, guard = gated()
+    text = {
+        "pause_new_sessions": {"ja": "受付を一時停止しています", "zh": "暂停受理新的请求"},
+        "read_only": {"ja": "進捗確認のみ", "zh": "只能查询受理编号"},
+    }[switch][lang]
+    b.c.cookies.set("pheni_lang", lang)
+    assert text not in enter(b).text
+    guard.control = StaticControl(ControlFlags(**{switch: True}))
+    assert text in b.get("/").text
+    b.post("/abandon")
+    b.c.cookies.clear()
+    b.c.cookies.set("pheni_lang", lang)
+    assert text not in b.get("/").text  # the access page stays minimal
+    r = b.post("/access", {"code": CODE, "lang": lang})
+    assert view_of(r.text) == "choose_entry" and text in r.text
 
 
 def test_forged_session_cookie_is_not_admitted(gated):
