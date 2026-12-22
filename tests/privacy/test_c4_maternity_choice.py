@@ -62,7 +62,7 @@ from ._flows import (
     settings_for,
     ticket_of,
 )
-from ._util import REPO_ROOT, deep_strings
+from ._util import LOG_TIME_RE, REPO_ROOT, deep_strings
 from .test_c3_chat_endpoints import LINE_RE, RawRecords
 from .test_c4_encrypted_summaries import SUBMISSION_FIELDS, DiskWatch
 
@@ -489,7 +489,8 @@ def _run_session(b: Browser, text: str, confirm_form: dict[str, str], revise: bo
 
 def _events(out: str) -> list[str]:
     # Drop timestamp and level; keep logger, event and error code.
-    return [line.split(" ", 3)[3] for line in out.splitlines() if " event=" in line]
+    prefix = re.compile(rf"^{LOG_TIME_RE} [A-Z]+ ")
+    return [prefix.sub("", line) for line in out.splitlines() if " event=" in line]
 
 
 @pytest.mark.parametrize("revise", [False, True], ids=["direct", "after_revise"])
