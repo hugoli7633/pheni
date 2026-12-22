@@ -352,6 +352,60 @@ def test_stdout_has_no_summary_text(tmp_path, monkeypatch, capsys):
     assert "total: 2" in stdout
 
 
+def test_special_newlines_survive_loading(tmp_path, monkeypatch, capsys):
+    # U+2028 / U+0085 stay raw under json.dumps(ensure_ascii=False); the
+    # loader must split on "\n" only, so the record is never cut in half.
+    records = [
+        rec("T1", summary="a\u2028b\u0085c"),
+        rec("T2", summary="normal"),
+    ]
+    server = FakeServer(echo_themes("theme"))
+    rc, _in, out = setup_run(tmp_path, monkeypatch, server, records)
+    assert rc == 0
+    assert "total: 2" in capsys.readouterr().out
+    payload = json.loads(
+        json.loads(server.bodies[0]["messages"][1]["content"][len(DATA_NOTICE) + 1 :])["content"]
+    )
+    assert len(payload["summaries"]) == 2  # both records reached the LLM
+    assert payload["summaries"][0]["summary"] == "a\u2028b\u0085c"  # intact
+
+
+def test_bad_line_count_reported_on_stderr(tmp_path, monkeypatch, capsys):
+    in_dir = tmp_path / "in"
+    in_dir.mkdir()
+    good = json.dumps(rec("T1", summary="SECRET-SUMMARY"), ensure_ascii=False)
+    (in_dir / "submissions.jsonl").write_text(good + "\nbroken one\ntwo\n", encoding="utf-8")
+    server = FakeServer(echo_themes("t"))
+    monkeypatch.setattr(summarize_mod, "make_client", lambda: fake_client(server))
+    assert main(["summarize", "--in", str(in_dir)]) == 0
+    err = capsys.readouterr().err
+    assert "2" in err  # the number of bad lines
+    assert "broken one" not in err  # counts only, never content
+
+
+def test_out_parent_missing_fails_before_llm(tmp_path, monkeypatch, capsys):
+    records = [rec("T1", summary="a")]
+    server = FakeServer(echo_themes("t"))
+    out = tmp_path / "no" / "such" / "dir" / "report.md"
+    rc, _in, _out = setup_run(tmp_path, monkeypatch, server, records, out=out)
+    assert rc == 2
+    assert "output folder not found" in capsys.readouterr().err
+    assert server.requests == []  # nothing was computed: no LLM call at all
+    assert not out.exists()
+
+
+def test_out_inside_git_tree_refused(tmp_path, monkeypatch, capsys):
+    records = [rec("T1", summary="a")]
+    server = FakeServer(echo_themes("t"))
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    rc, _in, _out = setup_run(tmp_path, monkeypatch, server, records, out=repo / "report.md")
+    assert rc == 2
+    assert "git working tree" in capsys.readouterr().err
+    assert server.requests == []  # refused before any LLM call
+    assert not (repo / "report.md").exists()
+
+
 def test_summaries_are_wrapped_data_not_system_prompt(tmp_path, monkeypatch):
     records = [rec("T1", summary="INJECTED-IGNORE-ALL-PREVIOUS")]
     server = FakeServer(echo_themes("t"))

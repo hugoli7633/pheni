@@ -248,10 +248,16 @@ def _cmd_brief(args: argparse.Namespace) -> int:
 def _rewrite_without(path: Path, fid: str) -> int:
     """Rewrite ``submissions.jsonl`` without records whose id is ``fid``.
 
-    Unparseable lines are kept unchanged. Returns the number removed."""
+    Unparseable lines are kept unchanged. Records are split on ``\n`` only
+    (never ``splitlines()``: U+2028 / U+0085 stay inside a record). Returns
+    the number removed."""
+    content = path.read_text(encoding="utf-8")
+    lines = content.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()  # the trailing newline is a file artifact, not a record
     kept: list[str] = []
     removed = 0
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in lines:
         try:
             payload = json.loads(line) if line.strip() else None
         except ValueError:
