@@ -29,7 +29,7 @@ from app.guard.ip_rate import (
 from app.guard.limits import AccessCodeLimits, RateLimits
 from app.logs import configure_logging
 from app.web.main import create_app
-from tests.unit.test_web_flow import SHA, Browser, opinion_llm
+from tests.unit.test_web_flow import RAW, RAW2, SHA, Browser, opinion_llm
 
 CLIENT = "203.0.113.9"
 OTHER = "198.51.100.23"
@@ -420,3 +420,36 @@ def test_entrypoint_disables_uvicorn_proxy_headers_and_checks_trusted_proxies(
     monkeypatch.delenv("PHENI_TRUSTED_PROXIES")
     entry.main()
     assert served and served[0]["proxy_headers"] is False
+
+
+def test_next_session_after_a_submission_counts_toward_the_daily_limit(tmp_path):
+    rotate(tmp_path / "data", CODE, grace_hours=0)
+    guard = GuardChain(
+        replace(
+            GuardLimits(),
+            rate=RateLimits(per_session_seconds_between_messages=0, sessions_per_ip_hash_per_day=2),
+        ),
+        access=StaticAccessCode(read_access_file(tmp_path / "data")),
+        client_ip=ClientAddressResolver(),
+    )
+    settings = load_settings(
+        {
+            "PHENI_COMMIT_SHA": SHA,
+            "PHENI_DATA_DIR": str(tmp_path / "data"),
+            "PHENI_DEV_FAKE_STORAGE": "1",
+        }
+    )
+    app = create_app(settings, llm=opinion_llm(), guard=guard)
+    with TestClient(app, base_url="https://testserver", client=(CLIENT, 4242)) as c:
+        b = Browser(c)
+        b.get("/")
+        b.post("/access", {"code": CODE})
+        assert _view(b.post("/start", {"entry": "opinion"}).text) == "describe"
+        b.post("/message", {"text": RAW})
+        b.post("/message", {"text": RAW2})
+        assert _view(b.post("/confirm", {"action": "confirm"}).text) == "ticket_issued"
+        assert _view(b.get("/").text) == "choose_entry"  # no code, no second /start yet
+        assert _view(b.post("/start", {"entry": "opinion"}).text) == "describe"
+        b.get("/")
+        r = b.post("/start", {"entry": "opinion"})
+        assert r.status_code == 429 and _view(r.text) == "daily_limit"

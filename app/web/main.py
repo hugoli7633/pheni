@@ -21,7 +21,9 @@ Routes (no conversation text ever goes into a URL, a cookie or a log):
 Every POST (and GET /) passes the Guard hook (:mod:`app.web.guard_hook`;
 ``python -m app`` passes :class:`app.guard.GuardChain`, tests default to
 AllowAll), a same-origin check and a CSRF token before the task engine sees
-it. A guard rejection re-renders the member's current view with a message,
+it. After a submission or a shown status the session is wiped and, if it had
+passed the access code and that code is still current, a new empty session takes
+its place. A guard rejection re-renders the member's current view with a message,
 or a busy / maintenance page, or ends the session (off-topic limit). Without
 JavaScript the forms post normally and get a full page; with HTMX only
 ``<main>`` is swapped.
@@ -108,6 +110,8 @@ VARIANT_MATERNITY = "maternity"
 _VARIANTS = (VARIANT_GENERAL, VARIANT_MATERNITY)
 ACCESS_VIEW = "access_code"
 APP_PAGE_HEADER = "X-Pheni-Page"
+# How a conversation ends normally: submitted, or a status was shown.
+_FINISHED_VIEWS = frozenset({View.TICKET_ISSUED, View.FEEDBACK_SENT, View.STATUS_RESULT})
 _START_VIEWS = frozenset({View.CHOOSE_ENTRY.value, ACCESS_VIEW})
 
 CSP = (
@@ -298,6 +302,29 @@ def create_app(
         if harness is not None:
             harness.forget_session(sid)
 
+    def code_is_current(admission: bytes | None) -> bool:
+        may_renew = getattr(guard, "may_renew", None)
+        return admission is not None and callable(may_renew) and may_renew(admission)
+
+    def is_admitted(sid: str) -> bool:
+        """A follow-up session (see fresh_admitted) counts only while its code
+        is still current; a conversation that is under way is not cut off."""
+        if not store.is_admitted(sid):
+            return False
+        return not store.is_follow_up(sid) or code_is_current(store.admission(sid))
+
+    def fresh_admitted(admission: bytes | None, lang: str) -> str | None:
+        """After a normal end: a new, empty session for the same browser, so
+        that the next one needs no access code. It gets a new random id, the
+        admission and the language, nothing else; the finished session is
+        already wiped. None: the code is needed again (no access layer, or the
+        code was changed since)."""
+        if not code_is_current(admission):
+            return None
+        sid, _ = engine.start(lang)
+        store.admit(sid, admission, follow_up=True)
+        return sid
+
     def flow_of(sid: str) -> str | None:
         try:
             flow = engine.view(sid).flow
@@ -309,7 +336,7 @@ def create_app(
         harness.bind_sessions(is_live, flow_of)
     bind_admission = getattr(guard, "bind_admission", None)
     if callable(bind_admission):
-        bind_admission(store.is_admitted)
+        bind_admission(is_admitted)
 
     async def _sweeper() -> None:
         while True:
@@ -478,9 +505,11 @@ def create_app(
         show_guide: bool = False,
         notice_code: str | None = None,
         form: FormData | None = None,
+        next_sid: str | None = None,
     ) -> Response:
         """``notice_code``: a guard notice (paused / read-only) for the entry
-        choice. ``form``: the form just posted, given back with an error."""
+        choice. ``form``: the form just posted, given back with an error.
+        ``next_sid``: the session that follows an ended one."""
         error = errors(reply.lang).get(reply.error.value) if reply.error else None
         if reply.state == State.START:
             # Admitted, entry not chosen yet: the page follows the language
@@ -496,13 +525,20 @@ def create_app(
                 show_guide=show_guide,
             )
         if reply.ended:
+
+            def replace_cookie(r: Response) -> None:
+                if next_sid is not None:
+                    set_session_cookie(r, next_sid, secure=secure)
+                else:
+                    clear_session_cookie(r, secure=secure)
+
             return render(
                 request,
                 reply.view.value,
                 lang=reply.lang,
                 reply=reply,
                 error=error,
-                cookie=lambda r: clear_session_cookie(r, secure=secure),
+                cookie=replace_cookie,
             )
         # The model judged the last message unrelated: say it is not answered
         # here, above the next question (a fixed text, not model output).
@@ -706,12 +742,16 @@ def create_app(
                     draft=typed_text(form),
                     status=503,
                 )
+            admission = store.admission(sid)
             reply = await engine.handle(sid, event)
         except SessionNotFound:
             return expired(request, form)
         if reply.ended and harness is not None:
             harness.forget_session(sid)
-        return render_reply(request, sid, reply, form=form)
+        next_sid = None
+        if reply.ended and reply.view in _FINISHED_VIEWS:
+            next_sid = fresh_admitted(admission, reply.lang)
+        return render_reply(request, sid, reply, form=form, next_sid=next_sid)
 
     # ------------------------------------------------------------ routes
 
@@ -766,12 +806,13 @@ def create_app(
                 request, lang=lang, error=errors(lang)["WEB_BAD_REQUEST"], status=400
             )
         old = request.cookies.get(SESSION_COOKIE)
-        admitted = bool(old) and store.is_admitted(old or "")
+        admitted = bool(old) and is_admitted(old or "")
+        admission = store.admission(old or "")
         if old:
             end_session(old)  # one live session per browser
         sid, _ = engine.start(lang)
         if admitted:
-            store.admit(sid)  # a fresh session id; the admission carries over
+            store.admit(sid, admission)  # a fresh session id; the admission carries over
         reply = await engine.handle(sid, ChooseEntry(entry))  # type: ignore[arg-type]
         response = render_reply(request, sid, reply)
         set_session_cookie(response, sid, secure=secure)
@@ -810,7 +851,7 @@ def create_app(
         if old:
             end_session(old)
         sid, reply = engine.start(lang)
-        store.admit(sid)
+        store.admit(sid, decision.admission)
         # Admitted: the entry choice with the usage / data notice on top, this
         # once (a reload or the close button is a plain GET / without it).
         response = render(

@@ -17,7 +17,7 @@ Rules for implementations: read the client IP only to hash it in memory
 from __future__ import annotations
 
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from fastapi import Request
@@ -89,6 +89,9 @@ class GuardDecision:
     keep_draft: bool = False
     # Allowed requests: notice code (errors.<code>) shown with the page.
     notice_code: str | None = None
+    # POST /access allowed: identifies the access code that was used (the random
+    # salt of its hash; the same for every member, says nothing about the code).
+    admission: bytes | None = field(default=None, repr=False)
     # Allowed requests: hold this around the engine call (LLM slot + budget).
     lease: Any = None  # Lease | None
 

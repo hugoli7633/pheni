@@ -36,6 +36,7 @@ from app.guard.access_code import (
 from app.guard.chain import GuardContext, build_guard
 from app.guard.control import NORMAL, ControlFlags, ControlSource, StaticControl
 from app.guard.limits import AccessCodeLimits, RateLimits
+from app.storage.submit_hook import DevMemoryStorage
 from app.web.main import create_app
 from tests.unit.test_web_flow import (  # noqa: F401 - fixture
     RAW,
@@ -516,8 +517,8 @@ def test_right_code_admits_and_full_flow_works(gated, logs):  # noqa: F811
     r = b.post("/confirm", {"action": "confirm"})
     assert view_of(r.text) == "ticket_issued"
     assert guard._sessions == {}
-    # The session ended: a new one needs the code again.
-    assert view_of(b.get("/").text) == "access_code"
+    # The session ended; the new one that replaced it is past the code.
+    assert view_of(b.get("/").text) == "choose_entry"
     out = logs.getvalue()
     assert "guard.access_granted" in out
     assert_clean_logs(out, CODE)
@@ -662,3 +663,150 @@ def test_no_access_code_layer_keeps_old_start_page(tmp_path):
         create_app(settings, llm=None, guard=GuardChain()), base_url="https://testserver"
     ) as c:
         assert view_of(c.get("/").text) == "choose_entry"
+
+
+# ---------------------------------------------------------------- the next session
+
+
+async def _received(self, ticket_id: str) -> str:  # type: ignore[no-untyped-def]
+    return "received"
+
+
+def finish(b: Browser, how: str):  # type: ignore[no-untyped-def]
+    """From the started conversation to a normal end."""
+    if how == "status":
+        return b.post("/ticket", {"ticket": "ABCD-EFGH-JKMN"})
+    r = b.post("/message", {"text": RAW})
+    if view_of(r.text) == "answer_question":
+        r = b.post("/message", {"text": RAW2})
+    assert view_of(r.text) == "confirm_summary"
+    return b.post("/confirm", {"action": "confirm"})
+
+
+@pytest.fixture
+def known_ticket(monkeypatch) -> None:
+    monkeypatch.setattr(DevMemoryStorage, "status", _received)
+
+
+ENDS = {"opinion": "ticket_issued", "feedback": "feedback_sent", "status": "status_result"}
+
+
+@pytest.mark.parametrize("lang", ["ja", "zh"])
+@pytest.mark.parametrize("how", list(ENDS))
+def test_normal_end_gives_a_fresh_admitted_session(gated, logs, known_ticket, how, lang):  # noqa: F811
+    b, guard = gated()
+    b.c.cookies.set("pheni_lang", lang)
+    enter(b)
+    sessions = b.c.app.state.sessions
+    b.post("/start", {"entry": how, "lang": lang})
+    old = b.c.cookies["pheni_sid"]
+    old_session = sessions._sessions[old]
+    r = finish(b, how)
+    assert view_of(r.text) == ENDS[how]
+    new = b.c.cookies["pheni_sid"]
+    assert new != old and not sessions.is_admitted(old)
+    assert old_session.messages == [] and old_session.attachment is None
+
+    # The only live session is empty: admission and language, nothing else.
+    assert list(sessions._sessions) == [new] and guard._sessions == {}
+    s = sessions._sessions[new]
+    assert s.messages == [] and s.admitted and s.follow_up
+    state = repr(vars(s.attachment)) + repr(s)
+    for text in (RAW, RAW2, "ABCD", old):
+        assert text not in state
+    # Straight to the entry choice, in the same language, without the guide.
+    r = b.get("/")
+    assert view_of(r.text) == "choose_entry" and "data-guide-close" not in r.text
+    assert {"ja": "ご用件を選んでください", "zh": "请选择"}[lang] in r.text
+    assert RAW not in r.text and RAW2 not in r.text
+    assert view_of(b.post("/start", {"entry": "opinion", "lang": lang}).text) == "describe"
+    out = logs.getvalue()
+    assert old not in out and new not in out
+    assert_clean_logs(out, RAW, RAW2, CODE)
+
+
+def test_the_finished_sessions_cookie_is_dead(gated):
+    b, _ = gated()
+    enter(b)
+    b.post("/start", {"entry": "opinion"})
+    old = b.c.cookies["pheni_sid"]
+    b.post("/message", {"text": RAW})
+    b.post("/message", {"text": RAW2})
+    b.post("/confirm", {"action": "confirm"})
+    b.c.cookies.clear()
+    b.c.cookies.set("pheni_sid", old)
+    assert view_of(b.get("/").text) == "access_code"
+    assert view_of(b.post("/start", {"entry": "opinion"}).text) == "access_code"
+
+
+@pytest.mark.parametrize("how", ["abandon", "off_topic", "expired", "maintenance"])
+def test_other_ends_need_the_code_again(gated, how):
+    b, guard = gated()
+    enter(b)
+    b.post("/start", {"entry": "opinion"})
+    if how == "abandon":
+        b.post("/abandon")
+    elif how == "off_topic":
+        for _ in range(10):
+            r = b.post("/message", {"text": "Pythonのコードを書いてください"})
+            if view_of(r.text) not in ("describe", "answer_question"):
+                break
+        assert len(b.c.app.state.sessions) == 0
+    elif how == "expired":
+        b.c.app.state.sessions.wipe_all()
+        b.post("/message", {"text": RAW})
+    else:
+        guard.control = StaticControl(ControlFlags(maintenance=True))
+        b.post("/message", {"text": RAW})
+        b.c.app.state.sessions.wipe_all()
+        guard.control = StaticControl(ControlFlags())
+    assert view_of(b.get("/").text) == "access_code"
+
+
+def test_unknown_ticket_does_not_end_the_session(gated):
+    b, _ = gated()
+    enter(b)
+    b.post("/start", {"entry": "status"})
+    sid = b.c.cookies["pheni_sid"]
+    b.post("/ticket", {"ticket": "ABCD-EFGH-JKMN"})
+    assert b.c.cookies["pheni_sid"] == sid
+
+
+@pytest.mark.parametrize("grace", [0, 24])
+def test_code_changed_during_the_conversation_ends_the_admission(
+    gated, tmp_path, known_ticket, grace
+):
+    b, _ = gated()
+    enter(b)
+    b.post("/start", {"entry": "status"})
+    rotate(tmp_path / "data", CODE2, grace_hours=grace)
+    r = b.post("/ticket", {"ticket": "ABCD-EFGH-JKMN"})  # not cut off
+    assert view_of(r.text) == "status_result"
+    assert "pheni_sid" not in b.c.cookies and len(b.c.app.state.sessions) == 0
+    assert view_of(b.get("/").text) == "access_code"
+
+
+@pytest.mark.parametrize("grace", [0, 24])
+def test_code_changed_after_the_end_closes_the_next_session(gated, tmp_path, known_ticket, grace):
+    b, _ = gated()
+    enter(b)
+    b.post("/start", {"entry": "status"})
+    finish(b, "status")
+    rotate(tmp_path / "data", CODE2, grace_hours=grace)
+    assert view_of(b.post("/start", {"entry": "opinion"}).text) == "access_code"
+    assert view_of(b.get("/").text) == "access_code"
+    assert view_of(enter(b, CODE2).text) == "choose_entry"
+
+
+def test_old_code_in_grace_is_good_for_one_conversation(gated, tmp_path, known_ticket):
+    b, _ = gated()
+    rotate(tmp_path / "data", CODE2, grace_hours=24)
+    for _ in range(2):  # the grace period still lets the old code in, each time typed
+        assert view_of(enter(b, CODE).text) == "choose_entry"
+        b.post("/start", {"entry": "status"})
+        finish(b, "status")
+        assert view_of(b.get("/").text) == "access_code"
+    enter(b, CODE2)
+    b.post("/start", {"entry": "status"})
+    finish(b, "status")
+    assert view_of(b.get("/").text) == "choose_entry"
