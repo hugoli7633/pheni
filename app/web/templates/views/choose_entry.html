@@ -2,6 +2,7 @@
 {# Without JS the notice is a non-modal <dialog open>: inert keeps Tab and
    clicks off the page behind it. app.js removes it after showModal(). #}
 <div class="entry-choice"{% if show_guide %} inert data-guide-inert{% endif %}>
+{% include "_unsent.html" %}
 <form class="lang-switch" method="post" action="/lang" aria-labelledby="lang-switch-label">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
   <span id="lang-switch-label" class="lang-switch-label">{{ t.lang_switch.label }}</span>

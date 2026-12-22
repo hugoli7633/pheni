@@ -14,13 +14,17 @@ Sec-Fetch-Site, which is the point (a no-referrer policy made Chromium post
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -38,6 +42,9 @@ from app.guard.access_code import rotate  # noqa: E402
 REPO = Path(__file__).resolve().parents[2]
 CODE = "kq7m-x4tr-9hzc"
 MESSAGE = "残業が多くて、休憩がほとんど取れていません。"
+ANSWER = "週に四回くらいです。"
+QUESTION = "どのくらいの頻度ですか？"
+SUMMARY = "残業が多く、休憩が取りにくい。"
 
 
 def _free_port() -> int:
@@ -46,9 +53,8 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
-@pytest.fixture
-def server(tmp_path) -> Iterator[str]:
-    data_dir = tmp_path / "data"
+@contextlib.contextmanager
+def _serve(data_dir: Path, **extra: str) -> Iterator[str]:
     rotate(data_dir, CODE, grace_hours=0)
     port = _free_port()
     env = {
@@ -62,6 +68,7 @@ def server(tmp_path) -> Iterator[str]:
         # the static form after the first message (still a real form post).
         "PHENI_LLM_BASE_URL": "http://127.0.0.1:9/v1",
         "PHENI_LLM_MAX_RETRIES": "0",
+        **extra,
     }
     proc = subprocess.Popen(  # noqa: S603
         [sys.executable, "-m", "app"],
@@ -84,6 +91,50 @@ def server(tmp_path) -> Iterator[str]:
     finally:
         proc.terminate()
         proc.wait(timeout=10)
+
+
+@pytest.fixture
+def server(tmp_path) -> Iterator[str]:
+    with _serve(tmp_path / "data") as base:
+        yield base
+
+
+@pytest.fixture
+def fake_llm() -> Iterator[str]:
+    """An OpenAI-compatible server in this process with canned answers: one
+    follow-up question, then enough."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            schema = body["response_format"]["json_schema"]["schema"]["properties"]
+            if "missing" in schema:
+                asked = ANSWER in json.dumps(body["messages"], ensure_ascii=False)
+                out = {"missing": [] if asked else ["frequency"]}
+                out["question"] = "" if asked else QUESTION
+            elif "category" in schema:
+                out = {"category": "hours"}
+            else:
+                out = {"summary": SUMMARY}
+            content = json.dumps(out, ensure_ascii=False)
+            data = json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{httpd.server_address[1]}/v1"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
 
 
 @pytest.fixture
@@ -166,3 +217,138 @@ def test_member_can_post_every_form(server, browser, js):  # type: ignore[no-unt
     assert [u.rsplit("/", 1)[1] for u, _ in posts] == ["lang", "access", "start", "message"]
     assert all(origin == server for _, origin in posts), posts
     ctx.close()
+
+
+@pytest.fixture
+def open_page(browser) -> Iterator[Callable[..., object]]:
+    """A page past the access code, in a fresh context."""
+    contexts: list = []
+
+    def factory(base: str, js: bool = True, entry: str | None = None):  # type: ignore[no-untyped-def]
+        ctx = browser.new_context(
+            java_script_enabled=js, viewport={"width": 390, "height": 844}, locale="ja-JP"
+        )
+        contexts.append(ctx)
+        page = ctx.new_page()
+        page.goto(base + "/")
+        page.fill("#code", CODE)
+        page.click(".access-form button[type=submit]")
+        page.click("[data-guide-close]")
+        page.wait_for_selector("dialog", state="detached")
+        if entry is not None:
+            page.click(f'button[name="entry"][value="{entry}"]')
+            page.wait_for_selector('main:not([data-view="choose_entry"])')
+        return page
+
+    yield factory
+    for ctx in contexts:
+        ctx.close()
+
+
+def _send(page, text: str, view: str) -> None:  # type: ignore[no-untyped-def]
+    page.fill("main form textarea", text)
+    page.click('main form button[type="submit"].primary')
+    page.wait_for_selector(f'main[data-view="{view}"]', timeout=30_000)
+
+
+@pytest.mark.parametrize("js", [True, False], ids=["htmx", "nojs"])
+def test_opinion_from_question_to_ticket_and_status(tmp_path, fake_llm, open_page, js):  # type: ignore[no-untyped-def]
+    with _serve(
+        tmp_path / "data",
+        PHENI_LLM_BASE_URL=fake_llm,
+        PHENI_LIMIT_RATE_PER_SESSION_SECONDS_BETWEEN_MESSAGES="0",
+    ) as base:
+        page = open_page(base, js, "opinion")
+        _send(page, MESSAGE, "answer_question")
+        assert QUESTION in page.inner_text("main") and MESSAGE in page.inner_text("main")
+        _send(page, ANSWER, "confirm_summary")
+        assert page.inner_text(".summary-card .summary") == SUMMARY
+        page.click('button[name="action"][value="confirm"]')
+        page.wait_for_selector('main[data-view="ticket_issued"]')
+        ticket = page.inner_text("#ticket-id")
+        assert MESSAGE not in page.content() and ANSWER not in page.content()
+
+        page = open_page(base, js, "status")
+        page.fill("#ticket", "WRNG-2222-3333")  # a typo first
+        page.click("main form button.primary")
+        page.wait_for_selector("p.error")
+        assert "WRNG" not in page.content()
+        page.fill("#ticket", ticket)
+        page.click("main form button.primary")
+        page.wait_for_selector(".status-label")
+        assert page.inner_text(".status-label") == "受付済み"
+
+
+def test_public_feedback_shows_the_notice_before_sending(tmp_path, fake_llm, open_page):  # type: ignore[no-untyped-def]
+    with _serve(tmp_path / "data", PHENI_LLM_BASE_URL=fake_llm) as base:
+        page = open_page(base, entry="feedback")
+        _send(page, "ボタンが小さいです。", "confirm_summary")
+        notice, button = page.locator("#public-notice"), page.locator('button[value="confirm"]')
+        assert notice.bounding_box()["y"] < button.bounding_box()["y"]
+        button.click()
+        page.wait_for_selector('main[data-view="feedback_sent"]')
+        assert page.locator("#ticket-id").count() == 0
+
+
+def _assert_text_kept(page) -> None:  # type: ignore[no-untyped-def]
+    page.wait_for_selector("#send-failed")
+    assert "入力した内容はこの画面に残っています" in page.inner_text("#send-failed")
+    assert _view(page) == "describe" and page.input_value("#text") == MESSAGE
+    assert page.locator("#text").is_enabled()
+
+
+def test_text_stays_when_the_app_cannot_be_reached(server, open_page):  # type: ignore[no-untyped-def]
+    page = open_page(server, entry="opinion")
+    button = 'main form button[type="submit"].primary'
+    page.fill("#text", MESSAGE)
+    page.context.set_offline(True)
+    page.click(button)
+    _assert_text_kept(page)
+    page.context.set_offline(False)
+
+    # The reverse proxy's own page while the app restarts.
+    for status in (502, 503, 504):
+        page.route(
+            "**/message",
+            lambda r, _req, s=status: r.fulfill(status=s, body="<main>proxy page</main>"),
+        )
+        page.click(button)
+        _assert_text_kept(page)
+        assert "proxy page" not in page.content()
+        page.unroute("**/message")
+
+    page.click(button)  # back again: the same text goes through
+    page.wait_for_selector('main:not([data-view="describe"])', timeout=30_000)
+    assert page.locator("#send-failed").count() == 0
+    # The member's own text is on the degraded form, folded, not in the box.
+    assert _view(page) == "static_form" and page.input_value("#summary") == ""
+    assert not page.locator("details.written li").is_visible()
+    page.click("details.written summary")
+    assert page.inner_text("details.written li") == MESSAGE
+
+
+def test_the_apps_own_busy_page_is_still_shown(server, open_page):  # type: ignore[no-untyped-def]
+    page = open_page(server, entry="opinion")
+    page.route(
+        "**/message",
+        lambda r: r.fulfill(
+            status=503,
+            headers={"X-Pheni-Page": "1", "Content-Type": "text/html"},
+            body='<main id="main" data-view="busy"><h1>busy</h1></main>',
+        ),
+    )
+    _send(page, MESSAGE, "busy")
+
+
+@pytest.mark.parametrize("js", [True, False], ids=["htmx", "nojs"])
+def test_text_sent_after_the_session_expired_comes_back(tmp_path, open_page, js):  # type: ignore[no-untyped-def]
+    with _serve(tmp_path / "data", PHENI_SESSION_IDLE_TTL_S="2") as base:
+        page = open_page(base, js, "opinion")
+        page.fill("#text", MESSAGE)
+        time.sleep(2.5)
+        page.click('main form button[type="submit"].primary')
+        page.wait_for_selector('main[data-view="access_code"]')
+        assert page.input_value("#draft") == MESSAGE
+        assert page.input_value("#code") == ""
+        page.goto(base + "/")
+        assert MESSAGE not in page.content()

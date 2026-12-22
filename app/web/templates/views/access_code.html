@@ -1,3 +1,5 @@
+{# Only after an expired session: what the member just tried to send. #}
+{% include "_unsent.html" %}
 <form class="lang-switch" method="post" action="/lang" aria-labelledby="lang-switch-label">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
   <span id="lang-switch-label" class="lang-switch-label">{{ t.lang_switch.label }}</span>

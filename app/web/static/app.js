@@ -69,6 +69,37 @@
     });
   }
 
+  // The post did not reach the app (offline, app restarting): the page and the
+  // member's text stay as they are, with a message below the form.
+  function clearFailure() {
+    var old = document.getElementById("send-failed");
+    if (old) old.remove();
+  }
+  function showFailure(evt) {
+    var main = document.getElementById("main");
+    if (!main) return;
+    clearFailure();
+    var p = document.createElement("p");
+    p.id = "send-failed";
+    p.className = "error";
+    p.setAttribute("role", "alert");
+    p.textContent = main.getAttribute("data-send-failed") || "";
+    var elt = evt.detail && evt.detail.elt;
+    (elt && main.contains(elt) ? elt : main).appendChild(p);
+    p.scrollIntoView({ block: "nearest" });
+  }
+  document.addEventListener("htmx:beforeRequest", clearFailure);
+  document.addEventListener("htmx:sendError", showFailure);
+  document.addEventListener("htmx:timeout", showFailure);
+  document.addEventListener("htmx:beforeSwap", function (evt) {
+    var xhr = evt.detail.xhr;
+    // The app marks its own pages (busy and maintenance are 503 as well).
+    if (xhr.status >= 500 && !xhr.getResponseHeader("X-Pheni-Page")) {
+      evt.detail.shouldSwap = false;
+      showFailure(evt);
+    }
+  });
+
   document.addEventListener("DOMContentLoaded", function () {
     wireCopy(document);
     wireGuide(document);

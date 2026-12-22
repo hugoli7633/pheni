@@ -207,6 +207,7 @@ def test_queue_full_returns_busy_page(make):
     assert r.status_code == 503 and view_of(r.text) == "busy"
     assert "現在混み合っています" in r.text and "现在有点忙" in r.text
     assert RAW in r.text  # the unsent text, to copy
+    assert r.headers["x-pheni-page"] == "1"  # app.js shows this 503, not a proxy's
     assert llm.calls == []
     held.release()
     b.get("/")
@@ -370,6 +371,7 @@ def test_maintenance_mode(make, tmp_path):
     assert "メンテナンス中" in r.text and "维护中" in r.text
     r = b.post("/message", {"text": RAW})
     assert r.status_code == 503 and view_of(r.text) == "maintenance"
+    assert RAW in r.text  # the unsent text, to copy
     r = b.c.post("/start", data={"entry": "status", "csrf": "x"})
     assert r.status_code == 503
     assert 'data-status="maintenance"' in b.c.get("/status").text
