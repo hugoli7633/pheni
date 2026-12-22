@@ -171,16 +171,22 @@ class AccessCodeConfig:
         p = self.previous
         return p is not None and p.expires_at is not None and now < p.expires_at
 
-    def verify(self, code: str, now: datetime) -> bool:
-        """Does ``code`` match the current code, or the previous one in its grace period?"""
+    def match(self, code: str, now: datetime) -> CodeHash | None:
+        """The entry ``code`` matches: the current code, or the previous one in
+        its grace period; else None."""
         if not code or len(code) > MAX_CODE_CHARS:
-            return False
+            return None
         normalized = normalize_code(code)
         if not normalized:
-            return False
+            return None
         if self.current.matches(normalized):
-            return True
-        return self.previous_valid(now) and self.previous.matches(normalized)  # type: ignore[union-attr]
+            return self.current
+        if self.previous_valid(now) and self.previous.matches(normalized):  # type: ignore[union-attr]
+            return self.previous
+        return None
+
+    def verify(self, code: str, now: datetime) -> bool:
+        return self.match(code, now) is not None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -453,7 +459,11 @@ class AccessCodeLayer:
         if action in ("lang", "abandon"):
             return None
         if action == "access":
-            return await self._verify(ctx.value("code"), getattr(ctx, "client_hash", None))
+            result = await self._verify(ctx.value("code"), getattr(ctx, "client_hash", None))
+            if isinstance(result, GuardDecision):
+                return result
+            ctx.admission = result.salt
+            return None
         sid = getattr(ctx, "cookie_sid", None)
         if sid and self.is_admitted(sid):
             return None
@@ -461,7 +471,18 @@ class AccessCodeLayer:
             "GUARD_ACCESS_REQUIRED", 200 if action == "view" else 403, view="access_code"
         )
 
-    async def _verify(self, code: str, client_hash: str | None = None) -> GuardDecision | None:
+    def may_renew(self, admission: bytes) -> bool:
+        """May a finished session's admission go on to a fresh session?
+
+        Only while the code it was admitted with is still the current one. After
+        a rotation the member enters a code again, so neither a replaced code
+        nor its grace period is stretched by finishing one session after
+        another."""
+        config = self.source.config()
+        return config is not None and hmac.compare_digest(admission, config.current.salt)
+
+    async def _verify(self, code: str, client_hash: str | None = None) -> GuardDecision | CodeHash:
+        """The rejection, or the entry of access_code.json the code matched."""
         config = self.source.config()
         if config is None:
             log_event(logger, "guard.access_denied", error_code="GUARD_ACCESS_UNAVAILABLE")
@@ -481,18 +502,18 @@ class AccessCodeLayer:
         if window is not None:
             window.append(now)
         started = time.perf_counter()
-        ok = False
+        matched: CodeHash | None = None
         if code and len(code) <= MAX_CODE_CHARS:
-            ok = await asyncio.to_thread(config.verify, code, self.wall_clock())
+            matched = await asyncio.to_thread(config.match, code, self.wall_clock())
         duration_ms = (time.perf_counter() - started) * 1000
-        if ok:
+        if matched is not None:
             with contextlib.suppress(ValueError):  # already pruned
                 self._attempts.remove(now)
             if window is not None:
                 with contextlib.suppress(ValueError):
                     window.remove(now)
             log_event(logger, "guard.access_granted", duration_ms=duration_ms)
-            return None
+            return matched
         log_event(
             logger, "guard.access_denied", duration_ms=duration_ms, error_code="GUARD_ACCESS_DENIED"
         )

@@ -268,7 +268,11 @@ def test_opinion_from_question_to_ticket_and_status(tmp_path, fake_llm, open_pag
         ticket = page.inner_text("#ticket-id")
         assert MESSAGE not in page.content() and ANSWER not in page.content()
 
-        page = open_page(base, js, "status")
+        # On to the next one in the same browser: no code, no usage notice.
+        page.goto(base + "/")
+        assert _view(page) == "choose_entry" and page.locator("dialog").count() == 0
+        page.click('button[name="entry"][value="status"]')
+        page.wait_for_selector('main[data-view="ask_ticket"]')
         page.fill("#ticket", "WRNG-2222-3333")  # a typo first
         page.click("main form button.primary")
         page.wait_for_selector("p.error")

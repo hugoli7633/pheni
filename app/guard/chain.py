@@ -115,6 +115,8 @@ class GuardContext:
     state: GuardSessionState | None = None
     ticket: Ticket | None = None
     notice_code: str | None = None
+    # POST /access, right code: which entry it matched (AccessCodeLayer).
+    admission: bytes | None = None
     # The session's flow ("opinion" / "feedback" / "status"), if known.
     flow_of: Callable[[str], str | None] | None = None
     extra: dict[str, Any] = field(default_factory=dict)
@@ -417,6 +419,13 @@ class GuardChain:
     def is_admitted(self, sid: str) -> bool:
         return self._is_admitted is not None and self._is_admitted(sid)
 
+    def may_renew(self, admission: bytes) -> bool:
+        """See :meth:`app.guard.access_code.AccessCodeLayer.may_renew`."""
+        return any(
+            isinstance(layer, AccessCodeLayer) and layer.may_renew(admission)
+            for layer in self.layers
+        )
+
     def forget_session(self, sid: str) -> None:
         self._sessions.pop(sid, None)
 
@@ -503,14 +512,21 @@ class GuardChain:
                     ctx.ticket.release()
                 log_event(logger, f"guard.rejected.{layer.name}", error_code=decision.error_code)
                 return decision
-        if ctx.ticket is None and ctx.state is None and ctx.notice_code is None:
+        if (
+            ctx.ticket is None
+            and ctx.state is None
+            and ctx.notice_code is None
+            and ctx.admission is None
+        ):
             return ALLOW
         lease = (
             GuardLease(ctx.ticket, ctx.state.budget if ctx.state else None)
             if ctx.ticket is not None or ctx.state is not None
             else None
         )
-        return GuardDecision(allowed=True, notice_code=ctx.notice_code, lease=lease)
+        return GuardDecision(
+            allowed=True, notice_code=ctx.notice_code, lease=lease, admission=ctx.admission
+        )
 
     def __repr__(self) -> str:
         return f"GuardChain(layers={[layer.name for layer in self.layers]})"

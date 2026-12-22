@@ -47,9 +47,15 @@ class Session:
     # Passed the members' access code (app.guard.access_code). Memory only;
     # says nothing about who the member is.
     admitted: bool = False
+    # Which code that was (GuardDecision.admission), or None if not known.
+    admission: bytes | None = field(default=None, repr=False)
+    # Issued after a finished conversation; nothing has been started in it yet.
+    follow_up: bool = False
 
     def wipe(self) -> None:
         self.admitted = False
+        self.admission = None
+        self.follow_up = False
         self.messages.clear()
         if self.attachment is not None:
             self.attachment.wipe()
@@ -123,10 +129,29 @@ class InMemorySessionStore:
         with self._lock:
             return self._live(sid).attachment
 
-    def admit(self, sid: str) -> None:
+    def admit(self, sid: str, admission: bytes | None = None, *, follow_up: bool = False) -> None:
         """Mark the session as having passed the access code."""
         with self._lock:
-            self._live(sid).admitted = True
+            s = self._live(sid)
+            s.admitted = True
+            s.admission = admission
+            s.follow_up = follow_up
+
+    def admission(self, sid: str) -> bytes | None:
+        """Which code admitted the session; None if none or not live."""
+        with self._lock:
+            try:
+                s = self._live(sid)
+            except SessionNotFound:
+                return None
+            return s.admission if s.admitted else None
+
+    def is_follow_up(self, sid: str) -> bool:
+        with self._lock:
+            try:
+                return self._live(sid).follow_up
+            except SessionNotFound:
+                return False
 
     def is_admitted(self, sid: str) -> bool:
         """False for an unknown, ended or expired session."""
