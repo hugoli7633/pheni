@@ -257,3 +257,73 @@ def test_missing_db_exit_2(tmp_path):
         )
         == 2
     )
+
+
+def test_out_parent_missing_exit_2(data_dir, tmp_path, capsys):
+    out = tmp_path / "no" / "such" / "dir" / "report.md"
+    rc = main(["publish", "--data-dir", str(data_dir), "--month", MONTH, "--out", str(out)])
+    assert rc == 2
+    assert "output folder not found" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_corrupt_database_is_one_line_exit_2(data_dir, tmp_path, capsys):
+    db = data_dir / TICKET_DB_NAME
+    db.write_bytes(b"this is definitely not sqlite")
+    rc = main(
+        ["publish", "--data-dir", str(data_dir), "--month", MONTH, "--out", str(tmp_path / "r.md")]
+    )
+    assert rc == 2
+    err = capsys.readouterr().err
+    lines = [line for line in err.splitlines() if line.strip()]
+    assert len(lines) == 1  # exactly one line, no traceback
+    assert "Traceback" not in err
+
+
+def test_topics_accept_bare_list(data_dir, tmp_path):
+    # A top-level list is as valid as the documented "topics:" mapping.
+    topics = tmp_path / "topics.yaml"
+    topics.write_text(
+        "- title_ja: 画面の読み上げ\n  title_zh: 屏幕朗读\n  status: 会社と調整中\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "report.md"
+    assert main(_argv(data_dir, out, "--topics", str(topics))) == 0
+    text = out.read_text(encoding="utf-8")
+    assert "画面の読み上げ" in text
+    assert "屏幕朗读" in text
+    assert "会社と調整中" in text
+
+
+def test_topic_status_code_renders_labels(data_dir, tmp_path):
+    # A status code in the YAML must appear as the ja/zh label, never as code.
+    topics = tmp_path / "topics.yaml"
+    topics.write_text(
+        "topics:\n"
+        "  - title_ja: 其原因の調査\n"
+        "    title_zh: 原因调查\n"
+        "    status: submitted_to_company\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "report.md"
+    assert main(_argv(data_dir, out, "--topics", str(topics))) == 0
+    text = out.read_text(encoding="utf-8")
+    assert "会社に提出済み" in text
+    assert "已提交公司" in text
+    assert "submitted_to_company" not in text  # the code never reaches the report
+
+
+def test_heading_uses_generation_month(data_dir, tmp_path):
+    # Back-dated --month: the "as of" heading must show the run month, because
+    # the counts are cumulative up to the run date.
+    from datetime import date
+
+    out = tmp_path / "report.md"
+    rc = main(["publish", "--data-dir", str(data_dir), "--month", "2020-01", "--out", str(out)])
+    assert rc == 0
+    text = out.read_text(encoding="utf-8")
+    now = date.today().strftime("%Y-%m")
+    assert f"現在の状況（{now} 時点）" in text
+    assert f"当前状况（截至 {now}）" in text
+    assert "2020-01 時点" not in text
+    assert "2020-01" in text  # the report month still names the report itself

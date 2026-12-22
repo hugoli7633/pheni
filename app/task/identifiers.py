@@ -21,6 +21,12 @@ false-positive risk over recall):
   neutral phrase (「ある立場の人」/「某个职位的人」). Words that merely contain
   a title (リーダーシップ, 主任务, 主管部门) are left alone.
 
+* ordinary words that only look like one across a word boundary (加班|长达四
+  小时, 已经|理解, 售后|处理, 製造|部品, 人事|課題) are left alone, but only
+  where the following characters rule out the title / department reading. An
+  ambiguous string (生产部分员工, 财务处理由) is still replaced: a garbled
+  summary is visible to the member, a leaked team or title may not be.
+
 Names, dates and health details stay with the prompt: code cannot recognise
 them reliably. The result is shown to the member on the confirm screen like
 any summary. Nothing is logged.
@@ -184,9 +190,59 @@ _TITLE_CONTINUES = {
 }
 _KATAKANA = re.compile(r"[゠-ヿ]")
 
+# A title ending in 长 / 長 whose last character really starts the next word:
+# 加班|长达四小时, 夜班|长期, 工場|長時間労働. Matched from that character on.
+# 期望 / 期待 / 期限 ... keep the title reading (班长|期望我们加班), and 长达
+# needs a length of time after it (not 班长|达成, 班长|达三人).
+_LONG_WORD = re.compile(
+    r"长期(?![望待盼许限求冀末初中间满日权货])"
+    rf"|长达[近约]?[{_NUM}两数几半多百.~～-]{{1,8}}(?:个|個)?[多半]?"
+    r"(?:小时|钟头|分钟|天|周|星期|月|年|晚)"
+    r"|長期(?![待望限間末初中日首])"
+    r"|長時間(?:労働|残業|勤務)"
+)
+# 加班|长时间, but not 增加|班长|时间 / 参加|班长|...
+_OVERTIME = re.compile(r"(?<![增添追参])加班$")
+# 已经|理解 / 曾经|理解, but not 已|经理|解释 / 解决 / 解雇.
+_ALREADY_UNDERSTOOD = re.compile(r"解(?![释决雇除散聘约围])|[清顺]")
+
+# The same for a one-character department suffix that starts the next word:
+# matched from the suffix on. Anything that can also be read as the team plus
+# a verb or noun (处|理由, 处|分配, 部|品質, 部|品牌) stays a department.
+_SUFFIX_IN_WORD = re.compile(
+    r"处理(?![由应所解会赔睬财亏清顺论事科都也我你他她咱谁人想念性直当智货单账帐发]|不理|不睬)"
+    r"|部品(?=[ぁ-ん、。，,.\s]|在庫|倉庫|供給|不足|置|棚|$)"
+    r"|(?:課題|课题)(?![目材名])"
+    r"|组织(?![布物毛])"
+)
+# 人事处分 / 行政处分 are set phrases; 分 also starts many verbs (分配, 分管),
+# so only clear continuations count.
+_DISCIPLINE = re.compile(
+    r"(?:人事|行政)处(?:分(?=不公|过重|太重|太轻|决定|结果|记录|[，。、；！？,.!?\s]|$)|罚(?!款))"
+)
+
 
 def _norm(text: str) -> str:
     return unicodedata.normalize("NFKC", text)
+
+
+def _title_is_other_word(text: str, title: str, start: int, end: int) -> bool:
+    """The characters of ``title`` at ``start`` belong to two ordinary words."""
+    if title.endswith(("长", "長")):
+        if _LONG_WORD.match(text, end - 1):
+            # 增加|班长|..., 参加|班长|...: here 班长 is the title.
+            return not re.search(r"[增添追参]加班$", text[: end - 1])
+        return text.startswith("长时间", end - 1) and bool(_OVERTIME.search(text[: end - 1]))
+    if title == "经理":
+        return text[max(0, start - 1) : start] in ("已", "曾") and bool(
+            _ALREADY_UNDERSTOOD.match(text, end)
+        )
+    return False
+
+
+def _suffix_is_other_word(text: str, start: int, end: int) -> bool:
+    """The department suffix ending at ``end`` starts an ordinary word."""
+    return bool(_SUFFIX_IN_WORD.match(text, end - 1) or _DISCIPLINE.match(text, start))
 
 
 def _member_functions(member: str) -> set[str]:
@@ -210,6 +266,8 @@ def _title_spans(text: str, title: str) -> list[tuple[int, int]]:
         after = text[end : end + 4]
         cont = _TITLE_CONTINUES.get(title)
         if cont is not None and cont.match(after):
+            continue
+        if _title_is_other_word(text, title, start, end):
             continue
         # A katakana title inside a longer katakana word (…リーダー is fine
         # only as the whole word): skip if katakana precedes it.
@@ -235,6 +293,8 @@ def _spans(summary: str, member: str) -> list[tuple[str, int, int]]:
     suffix = "|".join(sorted(_SUMMARY_DEPT_SUFFIXES, key=len, reverse=True))
     for word in sorted(_member_functions(member), key=len, reverse=True):
         for m in re.finditer(rf"{re.escape(word)}(?:第?[{_NUM}]{{0,3}})(?:{suffix})", summary):
+            if _suffix_is_other_word(summary, m.start(), m.end()):
+                continue
             spans.append(("dept", m.start(), m.end()))
     norm_summary = _norm(summary)
     if len(norm_summary) == len(summary):  # NFKC kept offsets: safe to map back

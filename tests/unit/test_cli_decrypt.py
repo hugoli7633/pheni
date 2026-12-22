@@ -315,3 +315,27 @@ def test_sources_map_names_age_files_by_record_id(tmp_path):
     for name in ("submissions.jsonl", "summary.txt"):
         assert ".age" not in (out / name).read_text(encoding="utf-8")
     assert SUMMARY not in sources.read_text(encoding="utf-8")
+
+
+def test_out_parent_missing_exits_2(tmp_path, capsys):
+    id_path, identity = _identity_file(tmp_path)
+    in_dir = _in_dir(tmp_path, "a.age", _encrypt(_payload(), identity))
+    out = tmp_path / "no" / "such" / "dir"
+    assert _run(id_path, in_dir, out) == 2
+    err = capsys.readouterr().err
+    assert "output folder not found" in err
+    assert not out.exists()  # nothing was created
+
+
+def test_no_age_files_warns_clearly(tmp_path, capsys):
+    # An empty inbox must not look like "0 of 0 = no new opinions".
+    id_path, identity = _identity_file(tmp_path)
+    in_dir = tmp_path / "in"
+    in_dir.mkdir()
+    (in_dir / "readme.txt").write_text("no .age here", encoding="utf-8")
+    out = tmp_path / "out"
+    assert _run(id_path, in_dir, out) == 0
+    captured = capsys.readouterr()
+    assert ".age" in captured.err
+    assert "sync" in captured.err.lower()  # points at the likely cause: a wrong sync path
+    assert "0 of 0" in captured.out

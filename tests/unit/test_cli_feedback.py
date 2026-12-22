@@ -212,3 +212,40 @@ def test_done_eof_cancels(ddir, monkeypatch):
 
 def test_done_unknown_id(ddir):
     assert main(["feedback", "done", str(ddir), "ffffffff", "--yes"]) == 2
+
+
+def test_bad_line_count_reported_on_stderr(ddir, capsys):
+    capsys.readouterr()
+    assert main(["feedback", "list", str(ddir)]) == 0
+    err = capsys.readouterr().err
+    # The fixture holds exactly one unparseable line ("not json").
+    assert "1" in err
+    assert "not json" not in err  # the count only, never the line's content
+
+
+def test_special_newlines_roundtrip_and_done_keeps_file_valid(tmp_path, capsys):
+    # json.dumps(ensure_ascii=False) leaves U+2028 / U+0085 raw, and
+    # str.splitlines() would break a record at them; records must survive.
+    d = tmp_path / "decrypted"
+    d.mkdir(mode=0o700)
+    weird = "first\u2028second\u0085third"
+    records = [
+        _record(ticket="AAAA-0000-0001", summary=weird),
+        _record(ticket="BBBB-0000-0002", summary="plain", date="2026-12-02"),
+    ]
+    text = "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in records)
+    (d / "submissions.jsonl").write_text(text, encoding="utf-8")
+    assert "\u2028" in text  # the raw characters really are in the file
+
+    found, bad = fb.load_submissions(d / "submissions.jsonl", "feedback")
+    assert bad == 0
+    assert [r["ticket"] for r in found] == ["AAAA-0000-0001", "BBBB-0000-0002"]
+
+    fid = fb.local_id(found[0])
+    assert main(["feedback", "done", str(d), fid, "--yes"]) == 0
+    after = (d / "submissions.jsonl").read_text(encoding="utf-8")
+    rest, bad2 = fb.load_submissions(d / "submissions.jsonl", "feedback")
+    assert bad2 == 0  # done must not leave broken lines behind
+    assert [r["ticket"] for r in rest] == ["BBBB-0000-0002"]
+    assert "plain" in after
+    assert after.count("\n") == 1  # one record, one trailing newline, no fragments

@@ -28,8 +28,12 @@ The reverse proxy serves `deploy/caddy/maintenance.html` (bilingual, self-contai
 **503**) for **every path** when either:
 
 - the flag file `{$PHENI_DATA_DIR}/maintenance.flag` exists, or
-- the app answers `502` / `503` / `504` (it is down or restarting), so the page
-  still shows while the app process is dead.
+- Caddy itself cannot get a response from the app (it is down or restarting,
+  e.g. connection refused → `502`), so the page still shows while the app
+  process is dead.
+
+A status the app returns itself passes through unchanged: in particular the
+app's own `503` (busy page) is **not** replaced by the maintenance page.
 
 ### Toggling maintenance
 

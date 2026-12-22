@@ -25,6 +25,7 @@ import os
 import re
 import sqlite3
 import sys
+from datetime import date
 from pathlib import Path
 from string import Template
 
@@ -32,7 +33,7 @@ import yaml
 from pydantic import BaseModel, Field, ValidationError
 
 from app.storage.submit_hook import TICKET_DB_NAME
-from cli.ticket import DATA_DIR_ENV, STATUS_ORDER, _db_path, _status_labels
+from cli.ticket import DATA_DIR_ENV, STATUS_ORDER, _db_path, _resolve_status, _status_labels
 
 FILE_MODE = 0o600
 
@@ -97,7 +98,8 @@ def _status_counts(db_path: Path) -> tuple[dict[str, int], bool]:
     """(counts per status, whether the index knows a created_at column).
 
     Read-only: opens with mode=ro so nothing can be created or modified.
-    """
+    Raises sqlite3.Error on a damaged database (the caller turns it into one
+    line and exit code 2)."""
     conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
     try:
         counts = dict(conn.execute("SELECT status, COUNT(*) FROM tickets GROUP BY status"))
@@ -120,15 +122,28 @@ def _created_count(db_path: Path, month: str) -> int | None:
 
 
 def load_topics(path: Path) -> tuple[list[Topic] | None, str | None]:
-    """Validate the hand-written topics YAML; return (topics, error message)."""
+    """Validate the hand-written topics YAML; return (topics, error message).
+
+    Both shapes are accepted: a top-level list of topics, or a mapping with a
+    ``topics:`` key."""
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     except OSError as e:
         return None, f"cannot read topics file {path}: {e}"
     except yaml.YAMLError as e:
         return None, f"malformed YAML in {path}: {e}"
+    if isinstance(raw, list):
+        data: object = {"topics": raw}
+    elif isinstance(raw, dict):
+        data = raw
+    else:
+        return (
+            None,
+            f"invalid topics file {path}: expected a list of topics "
+            "or a mapping with a 'topics:' key",
+        )
     try:
-        model = TopicFile.model_validate(raw)
+        model = TopicFile.model_validate(data)
     except ValidationError as e:
         err = e.errors()[0]
         loc = ".".join(str(part) for part in err["loc"]) or "(root)"
@@ -139,11 +154,16 @@ def load_topics(path: Path) -> tuple[list[Topic] | None, str | None]:
 def _render_topics(topics: list[Topic], lang: str) -> str:
     if not topics:
         return NO_TOPICS_NOTE[lang]
+    labels = _status_labels()[lang]
     lines: list[str] = []
     for topic in topics:
         title = topic.title_ja if lang == "ja" else topic.title_zh
         note = topic.note_ja if lang == "ja" else topic.note_zh
-        line = f"- **{title}**（{topic.status}）"
+        # A status code (or a ja/zh label) renders as this language's label;
+        # free text that matches nothing is kept as written.
+        code = _resolve_status(topic.status)
+        status = labels[code] if code is not None else topic.status
+        line = f"- **{title}**（{status}）"
         if note:
             line += f": {note}"
         lines.append(line)
@@ -157,6 +177,7 @@ def _render(
     created: int | None,
     topics: list[Topic],
     commit: str | None,
+    generated_month: str,
 ) -> str:
     labels = _status_labels()[lang]
     rows = "\n".join(
@@ -171,7 +192,9 @@ def _render(
     template = Template((CONFIG_DIR / f"publish_template_{lang}.md").read_text(encoding="utf-8"))
     text = template.substitute(
         month=month,
-        status_heading=STATUS_HEADING[lang].format(month=month),
+        # The counts are cumulative up to the run date, so the "as of"
+        # heading names the month the report was actually generated in.
+        status_heading=STATUS_HEADING[lang].format(month=generated_month),
         status_rows=rows,
         created_note=created_block,
         topics_heading=TOPICS_HEADING[lang],
@@ -190,6 +213,15 @@ def _cmd_publish(args: argparse.Namespace) -> int:
     if commit is not None and not _COMMIT_RE.match(commit):
         return _fail(f"invalid --commit: expected 7-40 hex characters, got {commit!r}")
 
+    # Check the output path before doing any work. The report is public, so
+    # unlike the other commands it MAY live inside a git working tree (the
+    # docs write it to the current folder); only the folder has to exist.
+    out_path = Path(args.out) if args.out else Path(f"publish-{month}.md")
+    if out_path.exists():
+        return _fail(f"refusing to overwrite existing file: {out_path}")
+    if not out_path.parent.is_dir():
+        return _fail(f"output folder not found: {out_path.parent}")
+
     db_path = _db_path(args)
     if not db_path.is_file():
         return _fail(f"ticket database not found: {db_path}")
@@ -203,13 +235,16 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         if error is not None:
             return _fail(error)
 
-    counts, has_created = _status_counts(db_path)
-    created = _created_count(db_path, month) if has_created else None
+    try:
+        counts, has_created = _status_counts(db_path)
+        created = _created_count(db_path, month) if has_created else None
+    except sqlite3.Error as e:
+        return _fail(f"ticket database error ({type(e).__name__}): {e}")
 
-    report = _render("ja", month, counts, created, topics, commit)
-    report += "\n\n" + _render("zh", month, counts, created, topics, commit)
+    generated_month = date.today().strftime("%Y-%m")
+    report = _render("ja", month, counts, created, topics, commit, generated_month)
+    report += "\n\n" + _render("zh", month, counts, created, topics, commit, generated_month)
 
-    out_path = Path(args.out) if args.out else Path(f"publish-{month}.md")
     try:
         fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
     except FileExistsError:
@@ -234,7 +269,8 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     parser.add_argument(
         "--topics",
         default=None,
-        help="hand-written YAML of topics taken up with the company (optional)",
+        help="hand-written YAML of topics taken up with the company (optional): "
+        "a top-level list or a mapping with a 'topics:' key",
     )
     parser.add_argument(
         "--out",

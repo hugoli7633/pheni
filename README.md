@@ -8,7 +8,7 @@ anonymised summary that the member confirms before anything is kept.
 
 - Requirements: [PROJECT_SPEC.md](PROJECT_SPEC.md)
 - Rules for contributors and agents: [CLAUDE.md](CLAUDE.md)
-- Status: **P1** (state machine, web UI, age-encrypted storage, tickets)
+- Status: **P0–P4 implemented** (state machine, web UI with guard, age-encrypted storage, tickets, representative CLI, feedback → public GitHub issues)
 
 ## Privacy constraints (enforced by `tests/privacy/`)
 
@@ -26,15 +26,15 @@ app/
   config.py        settings from env vars
   logs.py          privacy log filter (event / duration_ms / error_code only)
   version.py       deployed commit hash
-  guard/           guard harness; P0: daily-salted IP hashing
-  task/            state machine (P1); P0: in-memory session store
+  guard/           guard harness: access code, rate limits, circuit breaker, off-topic checks
+  task/            state machine; in-memory session store
   llm/             OpenAI-compatible client, egress allowlist, input wrapping
   storage/         age encryption, outbox, ticket index, submit hook, feedback-issue queue, GitHub issues client
   web/             FastAPI + Jinja2 + HTMX pages; locales/ (UI text), static/ (vendored htmx)
 scripts/           dev_run.sh, throwaway dev key + decrypt helpers
-prompts/           public per-state prompts (P1)
+prompts/           public per-state prompts
 config/            limits / categories / announcements tables
-cli/               representative's offline tools (P3)
+cli/               representative's offline tools
 deploy/            caddy (no access log), macos, linux
 tests/privacy/     privacy constraint tests (protected, see CLAUDE.md)
 tests/unit/        everything else
@@ -111,7 +111,9 @@ its public half is ever configured on a server.
 
 Production runs `python -m app` behind Caddy over HTTPS with
 `PHENI_COOKIE_SECURE=1` (the default) and the representative's real public
-key; it refuses to start without a valid `PHENI_AGE_RECIPIENTS`.
+key; it refuses to start without a valid `PHENI_AGE_RECIPIENTS`, and in
+production mode also refuses to start without a configured access code
+(`PHENI_DATA_DIR/access_code.json`, see `docs/handover.md` §4.8).
 
 ### Web layer notes
 
@@ -130,7 +132,8 @@ key; it refuses to start without a valid `PHENI_AGE_RECIPIENTS`.
   `prompts/` (ja) and `prompts/zh/`. The saved summary is in the member's
   language and the submission JSON records it as `lang`.
 - Guard (access code, rate limits, circuit breaker) plugs in at
-  `app/web/guard_hook.py` (P2); P1 allows everything.
+  `app/web/guard_hook.py`: `python -m app` runs the real chain
+  (`app.guard.GuardChain`); `AllowAll` is only for tests.
 
 ## Representative CLI
 
@@ -284,8 +287,7 @@ pheni ticket stats                         # counts per status only
 ```
 
 Statuses: `received`, `discussing`, `submitted_to_company`, `answered`,
-`closed`. Exit codes: 0 ok, 2 usage/data error. `draft` follows the same
-subcommand structure later.
+`closed`. Exit codes: 0 ok, 2 usage/data error.
 
 ### `pheni publish` — the monthly public progress report
 
@@ -301,6 +303,27 @@ pheni publish --month 2026-05                       # -> ./publish-2026-05.md
 pheni publish --month 2026-05 --topics ./topics.yaml --commit abc1234
 ```
 
+A complete `topics.yaml` example — both shapes are accepted: a mapping with a
+top-level `topics:` key, or a bare top-level list. `status` may be a status
+code or a ja/zh label; it is always rendered as the localised label, never as
+the code:
+
+```yaml
+topics:
+  - title_ja: 画面の読み上げ
+    title_zh: 屏幕朗读
+    status: submitted_to_company  # -> 会社に提出済み / 已提交公司
+    note_ja: 来週までに返答予定
+    note_zh: 下周前答复
+```
+
+```yaml
+# A bare top-level list works the same way:
+- title_ja: 画面の読み上げ
+  title_zh: 屏幕朗读
+  status: 会社に提出済み
+```
+
 The report is one Markdown file — a Japanese section built from
 `config/publish_template_ja.md`, then a Chinese section from
 `config/publish_template_zh.md` — with the month, per-status counts (labels
@@ -309,7 +332,9 @@ from the web locales), the topics you hand-wrote in `--topics` (a small YAML:
 naming the offending field, never a crash), the deployed commit hash (only
 with `--commit`, omitted otherwise) and a fixed footer on how data is handled.
 The index stores `updated_at` as a date only, so when the creation month of a
-ticket is not knowable the report says so and shows current totals only.
+ticket is not knowable the report says so and shows current totals only. Because
+the counts are cumulative up to the run date, the “current situation” heading
+names the month the report was actually generated in, not `--month`.
 
 `--out` defaults to `publish-YYYY-MM.md` and is written mode 0600 with
 `O_EXCL` (never overwritten). Exit codes: 0 ok, 2 usage/data error (bad
@@ -337,7 +362,8 @@ switched off quietly.
 
 ## CI
 
-`.github/workflows/ci.yml` runs three jobs on every PR: `lint` (ruff),
-`unit` and `privacy`. Mark `privacy` (and the others) as required status
+`.github/workflows/ci.yml` runs five jobs on every pull request: `lint`
+(ruff), `unit`, `privacy`, `privacy-scope` and `e2e` (headless Chromium).
+Mark `privacy` (and the others) as required status
 checks in the branch protection rule for `main`. `.github/CODEOWNERS`
 routes changes to `tests/privacy/` to the representative.
