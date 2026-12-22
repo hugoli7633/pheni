@@ -282,14 +282,20 @@ touch "${PHENI_DATA_DIR:-/srv/pheni/data}/maintenance.flag"
 rm "${PHENI_DATA_DIR:-/srv/pheni/data}/maintenance.flag"
 ```
 
-不需要重启 Caddy：每个请求都检查该 flag。预计恢复时间和替代联系方式写在
-`deploy/caddy/maintenance_info.html` 的两个 `.placeholder` 块里，改完即生效。
+不需要重启 Caddy：每个请求都检查该 flag。默认文案只有「维护中，请稍后再试」（日中），
+不用填写任何东西。想补充内容（例如预计恢复时间）时，把一小段 HTML 写进
+`$PHENI_DATA_DIR/maintenance/maintenance_info.html`，立即生效，删掉就恢复默认；
+例子见 `deploy/README.md`「Extra text on the maintenance page」。不要改仓库里的文件。
+从 0.1.8 之前的版本升级、且在服务器上改过仓库文件时，先按 `deploy/README.md`
+「Upgrading a running server to 0.1.8」把内容移到数据目录。
 
 ### 4.3 公告
 
-编辑 `config/announcements.yaml`（内容、级别 info/warning/critical、起止时间
-ISO 8601 带时区、`text_ja` / `text_zh`）。应用加载它的文件变化后最多 10 秒
-自动重读，首页顶部显示横幅；列表为空则无横幅。
+在服务器上编辑 `$PHENI_DATA_DIR/announcements.yaml`（内容、级别 info/warning/critical、
+起止时间 ISO 8601 带时区、`text_ja` / `text_zh`；格式和例子见 `config/announcements.yaml`
+开头的注释）。这个文件存在时完全代替仓库里的 `config/announcements.yaml`，两者不合并；
+删掉就恢复仓库默认值。文件变化后最多 10 秒自动重读，首页顶部显示横幅；列表为空或
+格式错误则无横幅。
 
 ### 4.4 防护开关（control CLI）
 
@@ -539,7 +545,7 @@ gh label create member-feedback --repo hugoli7633/pheni \
 
 ### 其它
 
-- 维护页信息（预计恢复时间、联系方式）在 `deploy/caddy/maintenance_info.html`。
+- 维护页的补充内容在 `$PHENI_DATA_DIR/maintenance/maintenance_info.html`（可选，见 4.2）。
 - 检查 Caddy 配置：`caddy validate --config deploy/caddy/Caddyfile --adapter caddyfile`。
 - 若迁到 Cloudflare 之类会解密流量的代理：「第三方看不到内容」的承诺会被削弱，
   必须如实写进 `docs/for-members.md`（见 `deploy/macos/funnel.md` 末尾）。

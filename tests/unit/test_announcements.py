@@ -100,6 +100,28 @@ def test_reloads_on_mtime_change_but_at_most_every_interval(tmp_path: Path) -> N
     assert board.active(T0, "ja") == [("info", "second")]
 
 
+def test_data_dir_file_replaces_the_default_while_it_exists(tmp_path: Path) -> None:
+    default, override = tmp_path / "default.yaml", tmp_path / "override.yaml"
+    _write(default, [_item(text_ja="default")])
+    now = [0.0]
+    board = ann.AnnouncementBoard(default, override=override, clock=lambda: now[0])
+
+    def shown() -> list[str]:
+        now[0] += ann.RELOAD_INTERVAL_S
+        return [text for _, text in board.active(T0, "ja")]
+
+    assert shown() == ["default"]
+    _write(override, [_item(text_ja="override")])
+    os.utime(override, (1, 1))  # an older mtime than the default must not matter
+    assert shown() == ["override"]
+    _write(override, [])  # an empty list means no banner, not "use the default"
+    assert shown() == []
+    override.write_text("announcements: [", encoding="utf-8")  # malformed: no banner
+    assert shown() == []
+    override.unlink()
+    assert shown() == ["default"]
+
+
 def _render(items: list[tuple[str, str]], *, register_global: bool = True) -> str:
     env = Environment(loader=FileSystemLoader(TEMPLATES_DIR), autoescape=True)
     if register_global:
@@ -143,7 +165,7 @@ def test_register_exposes_a_callable_global() -> None:
 
 
 def test_start_page_shows_active_announcement_escaped_and_hides_expired(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path,
 ) -> None:
     """The banner is registered in main.py and reaches the rendered page."""
     from fastapi.testclient import TestClient
@@ -151,7 +173,9 @@ def test_start_page_shows_active_announcement_escaped_and_hides_expired(
     from app.config import load_settings
     from app.web.main import create_app
 
-    path = tmp_path / "announcements.yaml"
+    # Real path from settings: the server's own file lives in PHENI_DATA_DIR.
+    path = tmp_path / "data" / "announcements.yaml"
+    path.parent.mkdir()
     _write(
         path,
         [
@@ -174,8 +198,6 @@ def test_start_page_shows_active_announcement_escaped_and_hides_expired(
             ),
         ],
     )
-    # Point the module-level board at the temporary file for this test only.
-    monkeypatch.setattr(ann, "_DEFAULT", ann.AnnouncementBoard(path))
     settings = load_settings(
         {
             "PHENI_COMMIT_SHA": "0" * 40,

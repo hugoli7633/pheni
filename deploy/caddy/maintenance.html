@@ -7,10 +7,10 @@
   Self-contained: inline CSS, no JavaScript, no external resources.
   Bilingual: Japanese + Simplified Chinese on one page.
 
-  The expected-recovery-time and alternative-contact lines live in the small
-  sibling file maintenance_info.html and are injected on every request via the
-  Caddy `templates` handler (the include directive below).
-  Edit that file to change them; see deploy/README.md.
+  Optional extra text (e.g. the expected recovery time) comes from
+  {$PHENI_DATA_DIR}/maintenance/maintenance_info.html, read on every request
+  and inserted as is; without that file only the default text shows. Do not
+  edit this page on the server; see deploy/README.md.
 -->
 <html lang="ja">
 <head>
@@ -33,8 +33,7 @@
   @media (prefers-color-scheme: dark) {
     body { color: #e6e6e2; background: #17171b; }
     .card { background: #202027; border-color: #34343e; }
-    .sub, footer { color: #a3a3ad; }
-    .placeholder { color: #b9b9c2; border-color: #55555f; }
+    footer { color: #a3a3ad; }
   }
   main { max-width: 38rem; margin: 0 auto; padding: 3rem 1.25rem 4rem; }
   .card {
@@ -45,17 +44,10 @@
   }
   h1 { font-size: 1.35rem; margin: 0 0 0.25rem; }
   .zh { margin-top: 0; }
-  .sub { color: #55555c; margin: 0 0 1.25rem; }
   h2 { font-size: 1.05rem; margin: 1.5rem 0 0.5rem; }
   dl { margin: 0; }
   dt { font-weight: 600; margin-top: 0.75rem; }
   dd { margin: 0.25rem 0 0; }
-  .placeholder {
-    color: #6b6b74;
-    border: 1px dashed #9a9aa4;
-    border-radius: 0.5rem;
-    padding: 0.5rem 0.75rem;
-  }
   footer { margin-top: 2rem; font-size: 0.8rem; color: #6b6b74; }
   code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 </style>
@@ -63,22 +55,12 @@
 <body>
 <main>
 <div class="card">
-  <h1 lang="ja">ただいまメンテナンス中です</h1>
-  <p class="zh" lang="zh">系统正在维护中，请稍后再访问。</p>
-  <p class="sub">
-    <span lang="ja">このページはリバースプロキシが直接提供しています。アプリは一時停止中です。</span><br>
-    <span lang="zh">本页面由反向代理直接提供，应用进程已暂停。</span>
-  </p>
-
-  <h2>
-    <span lang="ja">復旧予定・お問い合わせ</span> /
-    <span lang="zh">预计恢复时间与联系方式</span>
-  </h2>
-  {{ include "maintenance_info.html" }}
+  <h1 lang="ja">メンテナンス中です。しばらくしてからもう一度お越しください。</h1>
+  <p class="zh" lang="zh">维护中，请稍后再试。</p>
+  {{ if fileExists "maintenance_info.html" }}{{ readFile "maintenance_info.html" }}{{ end }}
 
   <footer>
     フェニ酱 / pheni ·
-    <span lang="zh">维护页面由 Caddy 提供</span> ·
     commit <code>{{ env "PHENI_COMMIT_SHA" | default "unknown" }}</code>
   </footer>
 </div>

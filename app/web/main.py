@@ -216,8 +216,11 @@ def create_app(
         (lang, locales[lang]["lang_name"], locales[lang]["html_lang"]) for lang in languages
     ]
     templates = Jinja2Templates(directory=str(WEB_DIR / "templates"))
-    # Banner announcements (config/announcements.yaml) for _announcements.html.
-    announcements.register(templates.env)
+    # Banner announcements for _announcements.html: the data dir's
+    # announcements.yaml if there is one, else config/announcements.yaml.
+    announcements.register(
+        templates.env, settings.storage.data_dir if settings.storage is not None else None
+    )
     common: dict[str, Any] = {
         "commit_html": Markup(_commit_html(commit, settings.source_url)),  # noqa: S704 - escaped above
         "version_html": Markup(  # noqa: S704 - escaped in _version_html
