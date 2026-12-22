@@ -79,6 +79,90 @@ def test_scrub_leaves_alone(member, summary):
     assert find_identifiers(summary, [member]) == []
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        # 长 / 長 starts the next word
+        "每天加班长达四小时，没有加班费。",
+        "每天加班长达3-4个小时。",
+        "加班长达数小时，希望改善。",
+        "上班长达十几个小时。",
+        "最近增加加班长达四小时。",
+        "夜班长期没人替换。",
+        "公司内部长期缺人。",
+        "小组长期加班。",
+        "加班长时间得不到补偿。",
+        "工場長期休業の説明がない。",
+        "工場長時間労働が続いている。",
+        # 已经 / 曾经 + 理…
+        "我们已经理解了新规定。",
+        "流程已经理顺了。",
+        # 处 / 部 / 課 / 组 starts the next word
+        "售后处理流程混乱。",
+        "财务处理报销太慢。",
+        "质量处理不及时。",
+        "人事处分不公平。",
+        "行政处罚太多。",
+        "製造部品の置き場が危ない。",
+        "人事課題が放置されている。",
+        "生产组织混乱。",
+    ],
+)
+def test_scrub_leaves_ordinary_words_alone(text):
+    # Worst case: the member also names real titles / teams elsewhere.
+    others = "班长、部长、组长和经理都这么说。工場長も部長も。财务处、人事处、製造部、人事課。"
+    for lang in ("ja", "zh"):
+        assert scrub(text, [text], lang) == text
+        assert scrub(text, [text, others], lang) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # looks like the ordinary words above, but is a title
+        ("班长期望我们加班。", "某个职位的人期望我们加班。"),
+        ("班长长期不批假。", "某个职位的人长期不批假。"),
+        ("夜班长说不行。", "夜某个职位的人说不行。"),
+        ("班长达成了目标。", "某个职位的人达成了目标。"),
+        ("班长达三人。", "某个职位的人达三人。"),
+        ("班长时间安排不合理。", "某个职位的人时间安排不合理。"),
+        ("希望增加班长时间。", "希望增加某个职位的人时间。"),
+        ("增加班长期数。", "增加某个职位的人期数。"),
+        ("经理解释过了。", "某个职位的人解释过了。"),
+        ("经理理解我们。", "某个职位的人理解我们。"),
+        ("已经理解雇了他。", "已某个职位的人解雇了他。"),
+        ("部長期待の新人。", "某个职位的人期待の新人。"),
+        ("工場長が決めた。", "某个职位的人が決めた。"),
+        # ... or a department
+        ("财务处不处理。", "某部门不处理。"),
+        ("财务处理由不充分。", "某部门理由不充分。"),
+        ("人事处理都不理我。", "某部门理都不理我。"),
+        ("人事处分配任务。", "某部门分配任务。"),
+        ("人事处分管排班。", "某部门分管排班。"),
+        ("行政处罚款太多。", "某部门罚款太多。"),
+        ("製造部品質が悪い。", "某部门品質が悪い。"),
+        ("市场部品牌活动太多。", "某部门品牌活动太多。"),
+        ("人事課の対応。", "某部门の対応。"),
+        ("生产组加班。", "某部门加班。"),
+        ("售后处理组长期加班。", "售后处理组长期加班。"),
+        # ambiguous: still replaced on purpose
+        ("生产部分员工加班。", "某部门分员工加班。"),
+        ("設計部分の作業。", "某部门分の作業。"),
+        ("财务处理账很慢。", "某部门理账很慢。"),
+        ("夜班长时间站立。", "夜某个职位的人时间站立。"),
+    ],
+)
+def test_scrub_keeps_replacing_real_or_ambiguous_identifiers(text, expected):
+    assert scrub(text, [text], "zh") == expected
+
+
+def test_scrub_real_title_next_to_ordinary_word():
+    text = "班长让我们加班长达四小时，经理已经理解情况，财务处处理很慢。"
+    assert scrub(text, [text], "zh") == (
+        "某个职位的人让我们加班长达四小时，某个职位的人已经理解情况，某部门处理很慢。"
+    )
+
+
 def test_find_identifiers_reports_kinds():
     found = find_identifiers("财务部门的主管不批假。", ["财务科的主管李四"])
     assert ("dept", "财务部门") in found and ("title", "主管") in found
