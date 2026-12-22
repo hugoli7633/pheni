@@ -16,6 +16,7 @@ Rules for implementations: read the client IP only to hash it in memory
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -35,6 +36,30 @@ GuardView = Literal["busy", "maintenance", "access_code", "daily_limit"]
 # Overall service state shown on GET /status (no counts: nothing that could
 # help de-anonymise a member).
 ServiceStatus = Literal["ok", "busy", "degraded", "maintenance"]
+
+
+_NONCHARACTERS = frozenset("\ufffe\uffff")
+
+
+def normalize_newlines(text: str) -> str:
+    """CRLF / CR -> LF. Browsers post a textarea's line breaks as CRLF but
+    count each as one character for ``maxlength``; so do we."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def is_unsendable(ch: str) -> bool:
+    """Control characters (other than tab / newline), lone surrogates, U+FFFE/FFFF.
+
+    Private-use and not-yet-assigned code points are allowed: IMEs and new
+    emoji use them, and they are not a sign of a binary paste."""
+    if ch in "\t\n\r":
+        return False
+    return unicodedata.category(ch) in ("Cc", "Cs") or ch in _NONCHARACTERS
+
+
+def clean_draft(text: str) -> str:
+    """The member's text to give back, without the characters that can't be sent."""
+    return "".join(ch for ch in normalize_newlines(text) if not is_unsendable(ch))
 
 
 class Lease(Protocol):
