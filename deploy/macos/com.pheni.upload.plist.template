@@ -3,12 +3,14 @@
 <!--
   フェニ酱 outbox upload — user LaunchAgent (rendered by install.sh).
 
-  Every 300 s (and once at load) runs deploy/macos/run-upload.sh, which
-  sources the 0600 env file and runs `rclone move` from
-  $PHENI_DATA_DIR/outbox (*.age only) to the representative's Google Drive.
-  Not KeepAlive: the job runs and exits; a failed upload leaves the files in
-  the outbox for the next run (PROJECT_SPEC §6 retry queue). The app process
-  itself makes no network call for this.
+  Once a day at 04:00 (system time; the Mac must be set to Japan time) runs
+  deploy/macos/run-upload.sh, which sources the 0600 env file and runs
+  `rclone move` from $PHENI_DATA_DIR/outbox (*.age only, completed days only)
+  to the representative's Google Drive. Asleep at 04:00: launchd runs it on
+  wake-up. Switched off at 04:00: RunAtLoad runs it at the next login.
+  Not KeepAlive: the job runs and exits; a failed upload is retried by the
+  script and otherwise stays in the outbox for the next run (PROJECT_SPEC §6
+  retry queue). The app process itself makes no network call for this.
 
   Placeholders rendered by install.sh: __REPO__, __DATA_DIR__, __RCLONE__,
   __ENV_FILE__.
@@ -30,8 +32,13 @@
 		<key>PHENI_ENV_FILE</key>
 		<string>__ENV_FILE__</string>
 	</dict>
-	<key>StartInterval</key>
-	<integer>300</integer>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>4</integer>
+		<key>Minute</key>
+		<integer>0</integer>
+	</dict>
 	<key>RunAtLoad</key>
 	<true/>
 	<!-- 077: launchd creates the log file below itself; keep it owner-only. -->

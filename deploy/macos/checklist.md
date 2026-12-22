@@ -100,19 +100,21 @@ member the URL. Every item is either a command to run or a thing to verify.
 - [ ] The **upload job is loaded**:
 
   ```sh
-  launchctl print gui/$(id -u)/com.pheni.upload | grep -E 'state|run interval|last exit code'
-  # run interval = 300; last exit code = 0 after the first run
+  launchctl print gui/$(id -u)/com.pheni.upload | grep -E 'state|"Hour"|"Minute"|last exit code'
+  # "Hour" => 4, "Minute" => 0; last exit code = 0 after the first run
+  date +%z                                             # +0900: 04:00 is Japan time
   ```
 
 - [ ] **Round trip once**: submit a test summary, confirm a `.age` file
-  appears in `{$PHENI_DATA_DIR}/outbox/`, run
-  `launchctl kickstart gui/$(id -u)/com.pheni.upload` (or wait ≤ 5 min), check
+  appears in `{$PHENI_DATA_DIR}/outbox/` with a file time of 00:00, run
+  `deploy/macos/run-upload.sh --now` (the daily job only takes completed days;
+  see README.md → "Uploading by hand"), check
   the outbox is empty again and `logs/upload.log` has no new error, then on
   the representative's machine `rclone sync gdrive:pheni-outbox
   ~/pheni-work/inbox` and `pheni decrypt` it back (docs/handover.md §3).
 - [ ] **Retry works**: with the network off (or `PHENI_RCLONE_REMOTE` pointing
   at a missing remote), a new `.age` file stays in the outbox; once it is back,
-  the next run uploads it.
+  `run-upload.sh --now` (or the next daily run) uploads it.
 - [ ] rclone's shared Google client_id is rate limited from **2027-04-01**:
   before then, switch the `gdrive` remote to an own client_id (README.md →
   "Google client_id").
@@ -121,7 +123,7 @@ member the URL. Every item is either a command to run or a thing to verify.
 
 - [ ] `launchctl print gui/$(id -u)/com.pheni.llm`, `.../com.pheni.app` and
       `.../com.pheni.caddy` all show `state = running` (`com.pheni.upload`
-      is periodic: `state = not running` between runs is normal).
+      runs once a day: `state = not running` between runs is normal).
 - [ ] **Model server bound to loopback only, with the eval flags**:
 
       ```sh
