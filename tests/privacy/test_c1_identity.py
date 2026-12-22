@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta, timezone
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -17,6 +17,7 @@ from app.web.main import create_app
 
 from ._util import deep_strings, imported_modules, rel
 
+JST = timezone(timedelta(hours=9))
 IPS = ["203.0.113.9", "198.51.100.23", "2001:db8::1:2"]
 
 
@@ -39,13 +40,27 @@ def test_same_day_hash_is_stable_and_not_the_ip():
 
 
 def test_salt_rotates_daily_so_hashes_are_unlinkable():
+    """Minute by minute over three days: one new salt per day, at midnight.
+
+    The day may be the UTC or the Japan-time one, but always the same: exactly
+    24 h between rotations, so no salt lives longer than a day, and every
+    rotation is on the hour the date changes (not 24 h after the first use).
+    """
     clock = Clock()
     h = DailySaltIpHasher(clock)
-    before = h.hash_ip(IPS[0])
-    clock.now += timedelta(minutes=2)  # crosses UTC midnight
-    after = h.hash_ip(IPS[0])
-    assert before != after
-    assert h.hash_ip(IPS[0]) == after
+    hashes = [h.hash_ip(IPS[0])]
+    rotations: list[datetime] = []
+    for _ in range(3 * 24 * 60):
+        clock.now += timedelta(minutes=1)
+        current = h.hash_ip(IPS[0])
+        assert h.hash_ip(IPS[0]) == current
+        if current != hashes[-1]:
+            hashes.append(current)
+            rotations.append(clock.now)
+    assert len(rotations) == 3
+    assert len(set(hashes)) == len(hashes), "an earlier salt came back"
+    assert {b - a for a, b in zip(rotations, rotations[1:], strict=False)} == {timedelta(days=1)}
+    assert any(all(r.astimezone(tz).time() == time(0) for r in rotations) for tz in (UTC, JST))
 
 
 def test_salt_is_random_per_process():
