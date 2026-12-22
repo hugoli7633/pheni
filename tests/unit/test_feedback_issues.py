@@ -153,6 +153,32 @@ def test_control_and_invisible_characters_removed():
     assert neutralise(text) == "abcdefg\nh\ni"
 
 
+@pytest.mark.parametrize(
+    "hidden",
+    [
+        "".join(chr(0xE0000 + ord(c)) for c in "ignore"),  # tag characters
+        "\U000e0002",  # unassigned, also invisible
+        "\u00ad",  # soft hyphen
+        "\u061c",  # Arabic letter mark
+        "\u180e",
+        "\u200d",
+        "\ufe0f",
+        "\U000e0100",  # variation selectors
+        "\u034f",
+        "\u3164",
+        "\u2800",
+    ],
+)
+def test_every_invisible_character_is_removed(hidden):
+    assert neutralise(f"画面{hidden}が見づらい") == "画面が見づらい"
+
+
+def test_visible_text_survives_removal_of_invisible_characters():
+    text = "がぎぐ ｶﾞ 这个按钮 é ñ 한국어 ☺ 👍🏽 ①"
+    assert neutralise(text) == text
+    assert neutralise("👨\u200d👩\u200d👧 ❤\ufe0f") == "👨👩👧 ❤"
+
+
 def test_today_is_jst():
     assert today_jst() == __import__("datetime").datetime.now(JST).date()
 
@@ -262,6 +288,64 @@ def test_failure_keeps_item_for_retry(tmp_path, logs):
     assert "error_code=GITHUB_HTTP_503" in logs.getvalue()
     result = asyncio.run(pub.drain())  # GitHub is back
     assert result.published == 2 and len(q) == 0
+
+
+class PickyClient(FakeClient):
+    """GitHub refuses every issue whose body holds one of ``bad``."""
+
+    def __init__(self, *bad: str, code: str = "GITHUB_HTTP_422") -> None:
+        super().__init__()
+        self.bad, self.code, self.calls = bad, code, 0
+
+    async def create_issue(self, title: str, body: str, labels: tuple[str, ...]) -> None:
+        self.calls += 1
+        if any(b in body for b in self.bad):
+            raise IssuePublishError(self.code)
+        await super().create_issue(title, body, labels)
+
+
+def _put(q: FeedbackIssueQueue, *texts: str) -> None:
+    import os
+
+    for i, text in enumerate(texts, start=len(q)):  # explicit order
+        os.utime(q.put(text, "ja"), ns=(10**18 + i, 10**18 + i))
+
+
+def test_a_refused_item_does_not_block_the_ones_behind_it(tmp_path, logs):
+    client = PickyClient("bad-1")
+    pub, q = _publisher(tmp_path, client)
+    _put(q, "bad-1", "good-1", "good-2")
+    result = asyncio.run(pub.drain())
+    assert (result.published, result.left, result.rejected) == (2, 1, 1)
+    assert result.held_by is None
+    assert [i.text for i in q.pending()] == ["bad-1"]  # kept, tried again later
+    assert "error_code=GITHUB_HTTP_422" in logs.getvalue() and "bad-1" not in logs.getvalue()
+    client.bad = ()
+    assert asyncio.run(pub.drain()).published == 1 and len(q) == 0
+
+
+def test_many_refused_items_stop_the_pass_but_not_the_queue(tmp_path):
+    client = PickyClient("bad")
+    pub, q = _publisher(tmp_path, client)
+    _put(q, *[f"bad-{i}" for i in range(6)], "good")
+    result = asyncio.run(pub.drain())
+    assert client.calls == 5
+    assert (result.published, result.held_by) == (0, "GITHUB_HTTP_422")
+    result = asyncio.run(pub.drain())  # the refused ones now come last
+    assert result.published == 1
+    assert {i.text for i in q.pending()} == {f"bad-{i}" for i in range(6)}
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["GITHUB_HTTP_401", "GITHUB_HTTP_403", "GITHUB_HTTP_429", "GITHUB_HTTP_500", "GITHUB_NETWORK"],
+)
+def test_other_failures_still_stop_the_pass(tmp_path, code):
+    client = PickyClient("first", code=code)
+    pub, q = _publisher(tmp_path, client)
+    _put(q, "first", "second")
+    result = asyncio.run(pub.drain())
+    assert (client.calls, result.published, result.left, result.held_by) == (1, 0, 2, code)
 
 
 def test_no_token_keeps_everything_queued(tmp_path, logs):
