@@ -346,6 +346,20 @@ launchctl kickstart -k gui/$(id -u)/com.pheni.llm   # 只在模型异常时才�
 `upload.log`。日志只含
 事件类型、耗时、错误码，不含对话内容和客户端 IP（隐私约束 3）。需要手工偶尔轮转。
 
+应用的事件都写在 `app-error.log`（标准错误输出）；`app.log` 是标准输出，平时为空。
+为增强匿名性，应用日志的时间只到小时，用日本时间，例如：
+
+```
+2026-12-22T14:00+09:00 INFO app.llm.client event=llm.completion_ok duration_ms=812.4
+```
+
+排障时：
+
+- **看先后顺序**：行按发生顺序写入，同一小时内也能看出哪件事在前。
+- **看耗时和错误码**：`duration_ms` 找变慢的地方，`error_code` 找失败原因。
+- **确认现在的状态**：`curl -fsS http://127.0.0.1:8088/healthz`（4.5）。要看某个操作对应
+  哪几行，先 `tail -f $PHENI_DATA_DIR/logs/app-error.log`，再自己操作一次。
+
 ### 4.8 访问码
 
 社员第一次打开页面要先输入全员共享的访问码。服务器只存它的 scrypt 哈希
@@ -427,7 +441,7 @@ chmod 600 ~/.config/pheni/pheni.env         # run-app.sh 拒绝组/其他用户�
 launchctl kickstart -k gui/$(id -u)/com.pheni.app
 ```
 
-启动时会立刻跑一轮发布。确认：`grep feedback_issue $PHENI_DATA_DIR/logs/app.log | tail`
+启动时会立刻跑一轮发布。确认：`grep feedback_issue $PHENI_DATA_DIR/logs/app-error.log | tail`
 应出现 `event=feedback_issue.published`（队列为空时没有输出），而不是
 `GITHUB_NO_TOKEN` / `GITHUB_BAD_TOKEN`（token 格式不对，例如多了空格或换行）/
 `GITHUB_HTTP_401`（token 无效或过期）/ `GITHUB_HTTP_403` 或 `404`（权限或仓库没选对）/

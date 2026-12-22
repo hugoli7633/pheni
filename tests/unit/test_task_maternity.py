@@ -406,7 +406,7 @@ def test_nothing_about_the_choice_is_logged():
     for needle in ("maternity", "variant", "妊", "mat-raw", GEN, MAT):
         assert needle not in lowered, needle
     # Both sessions produce the same event sequence: logs cannot tell them apart.
-    lines = [line.split(" ", 4)[-1] for line in out.splitlines()]
+    lines = [line.split(" ", 2)[-1] for line in out.splitlines()]
     half = len(lines) // 2
     assert lines[:half] == lines[half:]
 
