@@ -1,4 +1,4 @@
-<main id="main" tabindex="-1" data-view="{{ view }}">
+<main id="main" tabindex="-1" data-view="{{ view }}" data-send-failed="{{ t.common.send_failed }}">
 {% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 {% include "views/" ~ view ~ ".html" %}

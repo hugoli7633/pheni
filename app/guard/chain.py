@@ -158,7 +158,7 @@ class ControlLayer:
         if flags.maintenance:
             if action == "abandon":
                 return None
-            return reject("GUARD_MAINTENANCE", 503, view="maintenance")
+            return reject("GUARD_MAINTENANCE", 503, view="maintenance", keep_draft=True)
         new_session = action == "start" and ctx.value("entry") != "status"
         if flags.read_only:
             if action in ("view", "lang", "access", "ticket", "abandon"):

@@ -107,6 +107,7 @@ VARIANT_GENERAL = "general"
 VARIANT_MATERNITY = "maternity"
 _VARIANTS = (VARIANT_GENERAL, VARIANT_MATERNITY)
 ACCESS_VIEW = "access_code"
+APP_PAGE_HEADER = "X-Pheni-Page"
 _START_VIEWS = frozenset({View.CHOOSE_ENTRY.value, ACCESS_VIEW})
 
 CSP = (
@@ -367,6 +368,9 @@ def create_app(
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["X-Content-Type-Options"] = "nosniff"
+        # Tells app.js that a 5xx is a page of this app (busy, maintenance) and
+        # not the reverse proxy's, which must not replace the member's text.
+        response.headers[APP_PAGE_HEADER] = "1"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Content-Security-Policy"] = CSP
         response.headers["Permissions-Policy"] = "interest-cohort=(), browsing-topics=()"
@@ -450,6 +454,7 @@ def create_app(
         error: str | None = None,
         status: int = 200,
         clear_cookie: bool = False,
+        draft: str | None = None,
         show_guide: bool = False,
     ) -> Response:
         clear = clear_cookie and request.cookies.get(SESSION_COOKIE) is not None
@@ -461,6 +466,7 @@ def create_app(
             error=error,
             status=status,
             cookie=(lambda r: clear_session_cookie(r, secure=secure)) if clear else None,
+            draft=draft,
             show_guide=show_guide,
         )
 
@@ -514,11 +520,17 @@ def create_app(
             draft_category=field_str(given_back, "category") if given_back is not None else None,
         )
 
-    def expired(request: Request) -> Response:
+    def expired(request: Request, form: FormData | None = None) -> Response:
+        """``form``: just posted into the dead session; its text goes back to
+        the member in this response and nowhere else."""
         log_event(logger, "web.session_missing")
         lang = request_lang(request)
         return render_start(
-            request, lang=lang, notice=locales[lang]["expired"]["notice"], clear_cookie=True
+            request,
+            lang=lang,
+            notice=locales[lang]["expired"]["notice"],
+            clear_cookie=True,
+            draft=typed_text(form) if form is not None else None,
         )
 
     # ------------------------------------------------------------ input
@@ -557,7 +569,9 @@ def create_app(
         if decision.keep_draft:
             draft = typed_text(form)
         if decision.view == ACCESS_VIEW:
-            # Never the submitted code: no draft, nothing from the form.
+            # Never the submitted code: POST /access passes an empty form here,
+            # and typed_text() reads the conversation fields only. Those come
+            # from a page whose session has expired or ended meanwhile.
             stale = bool(sid) and not is_live(sid or "")
             if stale or request.method == "GET":
                 message = None  # first visit / expired session: no error, just the page
@@ -567,6 +581,7 @@ def create_app(
                 lang=lang,
                 error=message,
                 notice=locales[engine.pick_lang(lang)]["expired"]["notice"] if stale else None,
+                draft=typed_text(form),
                 status=decision.status_code,
                 cookie=(lambda r: clear_session_cookie(r, secure=secure)) if stale else None,
             )
@@ -599,7 +614,10 @@ def create_app(
                     status=decision.status_code,
                 )
         return render_start(
-            request, error=with_back(message, lang, None), status=decision.status_code
+            request,
+            error=with_back(message, lang, None),
+            status=decision.status_code,
+            draft=draft,
         )
 
     async def preflight(
@@ -652,7 +670,7 @@ def create_app(
     ) -> Response:
         sid = request.cookies.get(SESSION_COOKIE)
         if not sid:
-            return expired(request)
+            return expired(request, form)
         try:
             if not csrf.check_session(sid, field_str(form, CSRF_FIELD)):
                 log_event(logger, "web.csrf_rejected", error_code="WEB_CSRF")
@@ -690,7 +708,7 @@ def create_app(
                 )
             reply = await engine.handle(sid, event)
         except SessionNotFound:
-            return expired(request)
+            return expired(request, form)
         if reply.ended and harness is not None:
             harness.forget_session(sid)
         return render_reply(request, sid, reply, form=form)

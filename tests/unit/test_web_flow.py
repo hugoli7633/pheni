@@ -574,6 +574,18 @@ def test_form_too_large_rejected(browser_factory, identity):
     assert r.status_code == 413
 
 
+def test_text_sent_after_expiry_without_access_layer(browser_factory, identity, tmp_path, logs):
+    b = browser_factory(None)
+    start(b, "opinion")
+    b.c.app.state.sessions.wipe_all()
+    r = b.post("/message", {"text": RAW})
+    assert 'data-view="choose_entry"' in r.text and RAW in _textarea(r.text)
+    assert r.headers["cache-control"] == "no-store"
+    assert RAW not in b.get("/").text and len(b.c.app.state.sessions) == 0
+    assert_no_member_text_on_disk(tmp_path)
+    assert_clean_logs(logs.getvalue())
+
+
 def test_expired_session_shows_notice_and_clears_cookie(browser_factory, identity):
     b = browser_factory(opinion_llm())
     start(b, "opinion")

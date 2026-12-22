@@ -2,5 +2,6 @@
 {% if draft %}
 <label for="draft">{{ t.busy.draft_label }}</label>
 <textarea id="draft" rows="6" readonly>{{ draft }}</textarea>
+<button type="button" class="copy" data-copy-target="draft" data-copied-text="{{ t.ticket.copied }}" hidden>{{ t.busy.copy_button }}</button>
 <p class="hint">{{ t.busy.draft_hint }}</p>
 {% endif %}

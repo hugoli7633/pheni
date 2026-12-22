@@ -606,6 +606,35 @@ def test_throttle_on_the_web(gated):
     assert r.status_code == 429 and "1 分ほど" in r.text
 
 
+@pytest.mark.parametrize("path,field", [("/message", "text"), ("/form", "summary")])
+@pytest.mark.parametrize("lang", ["ja", "zh"])
+def test_text_sent_after_expiry_is_given_back_once(gated, logs, tmp_path, path, field, lang):  # noqa: F811
+    b, guard = gated()
+    b.c.cookies.set("pheni_lang", lang)
+    enter(b)
+    b.post("/start", {"entry": "opinion", "lang": lang})
+    sessions = b.c.app.state.sessions
+    sessions.wipe_all()  # expired, or the app was restarted
+    r = b.post(path, {field: RAW, "code": CODE2})
+    assert view_of(r.text) == "access_code" and RAW in r.text and "readonly" in r.text
+    assert {"ja": "有効期限が切れた", "zh": "对话已过期"}[lang] in r.text
+    assert CODE2 not in r.text
+    assert r.headers["cache-control"] == "no-store"
+    assert "max-age=0" in r.headers["set-cookie"].lower()
+    # Nowhere else: not on the next page, in memory, on disk or in the logs.
+    assert RAW not in b.get("/").text
+    assert len(sessions) == 0 and guard._sessions == {}
+    assert all(RAW.encode() not in p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
+    assert_clean_logs(logs.getvalue(), RAW)
+
+
+def test_wrong_code_is_not_put_into_the_unsent_box(gated):
+    b, _ = gated()
+    b.get("/")
+    r = b.post("/access", {"code": CODE2, "text": CODE2, "note": CODE2, "summary": CODE2})
+    assert r.status_code == 403 and CODE2 not in r.text and "readonly" not in r.text
+
+
 def test_expired_session_goes_back_to_access_page_with_notice(gated):
     clock = Clock()
     b, _ = gated(clock=clock)

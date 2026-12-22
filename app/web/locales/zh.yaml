@@ -151,6 +151,7 @@ common:
   abandon: 放弃（清除内容）
   abandon_confirm_hint: 放弃后，到目前为止的内容会立即被清除。
   back_home: 返回首页
+  send_failed: 没能连接到服务器（可能是网络中断，或系统正在维护）。你输入的内容还在这个页面上，请稍等片刻后再试。
 
 errors:
   TASK_INVALID_EVENT: 现在无法进行这个操作。请按照页面上的提示操作。
@@ -198,7 +199,8 @@ busy:
   heading: 现在有点忙
   body: 请稍后再试。对话内容没有丢失（在有效期内可以接着继续）。
   draft_label: 未发送的内容
-  draft_hint: 如有需要请先复制。关闭本页面后内容会消失。
+  draft_hint: 如有需要请先复制。服务器没有保存这些内容，离开本页面后就会消失。
+  copy_button: 复制内容
   retry: 返回
 
 daily_limit:
