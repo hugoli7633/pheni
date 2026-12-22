@@ -9,6 +9,9 @@ Application logs may contain only: event type, duration, error code.
   Free-text messages, format args, exception text, stack traces and extra
   attributes are dropped, so conversation text and IPs cannot reach a log
   even by accident.
+* The time of a line is the Japan-time hour, e.g. ``2026-12-22T14:00+09:00``,
+  for stronger anonymity. The order of the lines is kept; nothing finer than
+  the hour is written, and :func:`_hour` is the only place that decides it.
 """
 
 from __future__ import annotations
@@ -17,7 +20,10 @@ import logging
 import math
 import re
 import sys
+from datetime import datetime
 from typing import IO, Any
+
+from app.jst import JST
 
 EVENT_RE = re.compile(r"^[a-z][a-z0-9_]{0,40}(?:\.[a-z][a-z0-9_]{0,40}){0,5}$")
 CODE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
@@ -67,6 +73,11 @@ def _safe_duration(value: Any) -> float | None:
     return round(float(value), 1)
 
 
+def _hour(timestamp: float) -> datetime:
+    """The Japan-time hour ``timestamp`` falls in."""
+    return datetime.fromtimestamp(timestamp, JST).replace(minute=0, second=0, microsecond=0)
+
+
 def render(fields: dict[str, Any]) -> str:
     parts = [f"event={fields['event']}"]
     if fields.get("duration_ms") is not None:
@@ -77,7 +88,7 @@ def render(fields: dict[str, Any]) -> str:
 
 
 class PrivacyFilter(logging.Filter):
-    """Reduce any LogRecord to event / duration_ms / error_code."""
+    """Reduce any LogRecord to event / duration_ms / error_code and the hour."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         raw = record.__dict__.get(_FIELDS)
@@ -104,7 +115,18 @@ class PrivacyFilter(logging.Filter):
         record.exc_text = None
         record.stack_info = None
         record.__dict__[_FIELDS] = fields
+        # Every time field of the record, not only the one FORMAT prints.
+        record.created = _hour(record.created).timestamp()
+        record.msecs = 0.0
+        record.relativeCreated = 0.0
         return True
+
+
+class HourFormatter(logging.Formatter):
+    """Prints the time as an hour, whatever ``datefmt`` says."""
+
+    def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:  # noqa: N802
+        return _hour(record.created).isoformat(timespec="minutes")
 
 
 FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
@@ -113,7 +135,7 @@ FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 def make_handler(stream: IO[str] | None = None) -> logging.Handler:
     handler = logging.StreamHandler(stream or sys.stderr)
     handler.addFilter(PrivacyFilter())
-    handler.setFormatter(logging.Formatter(FORMAT))
+    handler.setFormatter(HourFormatter(FORMAT))
     return handler
 
 

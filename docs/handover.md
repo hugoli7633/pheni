@@ -346,6 +346,19 @@ launchctl kickstart -k gui/$(id -u)/com.pheni.llm   # 只在模型异常时才�
 `upload.log`。日志只含
 事件类型、耗时、错误码，不含对话内容和客户端 IP（隐私约束 3）。需要手工偶尔轮转。
 
+为增强匿名性，应用日志（`app.log`、`app-error.log`）的时间只到小时，用日本时间，例如：
+
+```
+2026-12-22T14:00+09:00 INFO app.llm.client event=llm.completion_ok duration_ms=812.4
+```
+
+排障时：
+
+- **看先后顺序**：行按发生顺序写入，同一小时内也能看出哪件事在前。
+- **看耗时和错误码**：`duration_ms` 找变慢的地方，`error_code` 找失败原因。
+- **确认现在的状态**：`curl -fsS http://127.0.0.1:8088/healthz`（4.5）。要看某个操作对应
+  哪几行，先 `tail -f $PHENI_DATA_DIR/logs/app-error.log`，再自己操作一次。
+
 ### 4.8 访问码
 
 社员第一次打开页面要先输入全员共享的访问码。服务器只存它的 scrypt 哈希

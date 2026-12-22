@@ -40,7 +40,7 @@ TOKEN = "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ"
 REPO = "hugoli7633/pheni"
 DAY = date(2026, 12, 16)
 LOG_LINE_RE = re.compile(
-    r"^\S+ \S+ (?:DEBUG|INFO|WARNING|ERROR|CRITICAL) [\w.]+ "
+    r"^\d{4}-\d\d-\d\dT\d\d:00\+09:00 (?:DEBUG|INFO|WARNING|ERROR|CRITICAL) [\w.]+ "
     r"event=[a-z][a-z0-9_.]*(?: duration_ms=[0-9.]+)?(?: error_code=[A-Za-z][A-Za-z0-9_]*)?$"
 )
 
