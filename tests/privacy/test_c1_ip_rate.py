@@ -17,7 +17,7 @@ the client address. What must hold:
   client cannot pick its own bucket.
 
 The app runs with the production builder (``build_guard``) and, where disk
-is checked, real age storage. Requests reach the app either directly from a
+is checked, real storage. Requests reach the app either directly from a
 public peer or "via Caddy": loopback peer plus ``X-Forwarded-For``.
 """
 
@@ -38,7 +38,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pyrage import x25519
 
 from app.guard.access_code import main as access_cli
 from app.guard.chain import GuardChain, build_client_ip, build_guard
@@ -46,6 +45,7 @@ from app.guard.ip_rate import ClientAddressResolver, TrustedProxyConfigError
 from app.guard.limits import AccessCodeLimits, GuardLimits, RateLimits
 from app.logs import configure_logging
 
+from ._disk import Identity
 from ._flows import FakeLLM, running_app, settings_for
 from ._guard import WriteRecorder, sandbox  # noqa: F401 - fixture
 from ._util import REPO_ROOT, deep_strings
@@ -175,14 +175,14 @@ def ip_app(
     per_day: int = 2,
     wall: WallClock | None = None,
     raise_server_exceptions: bool = True,
+    ident: Identity | None = None,
 ) -> Iterator[Any]:
     """The real app, production guard (access code + IP quota), real storage."""
     data_dir = root / "data"
     if not (data_dir / "access_code.json").exists():
         monkeypatch.setattr("sys.stdin", _Stdin(CODE + "\n"))
         assert access_cli(["--data-dir", str(data_dir), "set"]) == 0
-    monkeypatch.setenv("PHENI_AGE_RECIPIENTS", str(x25519.Identity.generate().to_public()))
-    monkeypatch.delenv("PHENI_DEV_FAKE_STORAGE", raising=False)
+    (ident or Identity()).configure(monkeypatch)
     monkeypatch.delenv("PHENI_TRUSTED_PROXIES", raising=False)
     settings = settings_for(data_dir)
     guard = build_guard(settings, limits=_limits(per_day))

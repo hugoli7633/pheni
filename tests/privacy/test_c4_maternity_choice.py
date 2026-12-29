@@ -5,8 +5,8 @@ When an opinion involves pregnancy, ANONYMIZE may propose a second text
 decides in code whether the member is offered it, and the member picks one on
 the confirm screen. These tests pin the privacy properties listed in #30:
 
-1. Only the chosen text is ever encrypted; the other one never reaches disk
-   (not as plaintext, not inside the ciphertext, not in a transient file).
+1. Only the chosen text is ever saved; the other one never reaches disk
+   (not in the outbox, not in a transient file, not in any other file).
 2. The unchosen text and the choice are wiped with the session on every way
    a session ends.
 3. The Submission still has exactly its old fields; nothing carries a second
@@ -39,23 +39,26 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import pyrage
 import pytest
 from pydantic import BaseModel
-from pyrage import x25519
 
 from app.llm import LLMResult
 from app.logs import configure_logging
-from app.storage.queue import AGE_MAGIC
 from app.storage.submit_hook import StorageBackend, build_storage
 from app.task import ConfirmDecision
 from app.task.submit import Submission
 
+from ._disk import (  # noqa: F401 - identity is a fixture
+    DiskWatch,
+    Identity,
+    assert_disk_is_clean,
+    identity,
+    saved_items,
+)
 from ._flows import (
     Browser,
     FakeClock,
     expect_view,
-    files_under,
     leaked,
     queued_feedback,
     running_app,
@@ -64,7 +67,7 @@ from ._flows import (
 )
 from ._util import LOG_TIME_RE, REPO_ROOT, deep_strings
 from .test_c3_chat_endpoints import LINE_RE, RawRecords
-from .test_c4_encrypted_summaries import SUBMISSION_FIELDS, DiskWatch
+from .test_c4_encrypted_summaries import SUBMISSION_FIELDS
 
 # ---------------------------------------------------------------- texts
 # No digits in any marker: the code gate rejects variants that add numbers.
@@ -187,14 +190,6 @@ class MaternityLLM:
 
 
 @pytest.fixture
-def identity(monkeypatch) -> x25519.Identity:
-    ident = x25519.Identity.generate()
-    monkeypatch.setenv("PHENI_AGE_RECIPIENTS", str(ident.to_public()))
-    monkeypatch.delenv("PHENI_DEV_FAKE_STORAGE", raising=False)
-    return ident
-
-
-@pytest.fixture
 def logs() -> Iterator[tuple[io.StringIO, RawRecords]]:
     stream = io.StringIO()
     raw = RawRecords()
@@ -215,7 +210,7 @@ def logs() -> Iterator[tuple[io.StringIO, RawRecords]]:
 
 
 class CapturingSubmit:
-    """Wraps the real age submit hook and keeps every Submission it is given."""
+    """Wraps the real submit hook and keeps every Submission it is given."""
 
     def __init__(self, inner: Any) -> None:
         self.inner = inner
@@ -257,13 +252,11 @@ def to_confirm(b: Browser, text: str = RAW_PREG, lang: str = "ja") -> None:
     expect_view(b, "confirm_summary")
 
 
-def decrypt_all(data_dir: Path, ident: x25519.Identity) -> list[dict[str, Any]]:
-    out = []
-    for p in sorted((data_dir / "outbox").glob("*")):
-        data = p.read_bytes()
-        assert data.startswith(AGE_MAGIC), p
-        out.append(json.loads(pyrage.decrypt(data, [ident]).decode("utf-8")))
-    return out
+def saved(data_dir: Path, ident: Identity) -> list[dict[str, Any]]:
+    """The checked outbox items (any scripted summary passes as confirmed;
+    each test then compares with the one it expects)."""
+    texts = (*ALL_TEXTS, *(s for _, s, _ in GATE_CASES.values()))
+    return saved_items(data_dir, ident, texts)
 
 
 def sid_of(b: Browser) -> str:
@@ -292,7 +285,7 @@ def content_in(*objs: object, needles: Sequence[str] = ALL_TEXTS) -> list[str]:
     ],
     ids=["general", "no_field", "keep"],
 )
-def test_only_the_chosen_text_is_encrypted(tmp_path, identity, monkeypatch, form, chosen, other):
+def test_only_the_chosen_text_is_saved(tmp_path, identity, monkeypatch, form, chosen, other):  # noqa: F811
     watch = DiskWatch(monkeypatch)
     data_dir = tmp_path / "data"
     storage, cap = capturing_storage(data_dir)
@@ -313,22 +306,26 @@ def test_only_the_chosen_text_is_encrypted(tmp_path, identity, monkeypatch, form
     assert sub.summary == chosen
     assert content_in(sub) == [chosen]
 
-    # Exactly one ciphertext; it decrypts to the chosen text only.
-    payloads = decrypt_all(data_dir, identity)
+    # Exactly one item, with the chosen text only.
+    payloads = saved(data_dir, identity)
     assert len(payloads) == 1 and payloads[0]["ticket"] == ticket
     assert payloads[0]["summary"] == chosen
     plaintext = json.dumps(payloads, ensure_ascii=False)
     assert other not in plaintext
     assert not leaked(plaintext, ("pvmatraw", other.rsplit("。", 1)[-1]))
 
-    # Neither text as plaintext anywhere under tmp_path, now or transiently.
-    for path in files_under(tmp_path):
-        assert not leaked(path.read_bytes(), ALL_TEXTS), path
-    for path, data in watch.transient:
-        assert not leaked(data, ALL_TEXTS), f"transient {path}"
+    # Neither text anywhere else under tmp_path, now or transiently, and the
+    # other one nowhere at all.
+    assert_disk_is_clean(
+        tmp_path,
+        identity,
+        confirmed=(chosen,),
+        needles=(*ALL_TEXTS, *MARKERS),
+        watch=watch,
+    )
 
 
-def test_chinese_choice_encrypts_only_the_chosen_text(tmp_path, identity):
+def test_chinese_choice_saves_only_the_chosen_text(tmp_path, identity):  # noqa: F811
     data_dir = tmp_path / "data"
     with running_app(data_dir, MaternityLLM()) as b:
         to_confirm(b, ZH_RAW, lang="zh")
@@ -338,11 +335,11 @@ def test_chinese_choice_encrypts_only_the_chosen_text(tmp_path, identity):
         to_confirm(b, ZH_RAW, lang="zh")
         b.post("/confirm", {"action": "confirm", "variant": "general"})
         expect_view(b, "ticket_issued")
-    summaries = sorted(p["summary"] for p in decrypt_all(data_dir, identity))
+    summaries = sorted(p["summary"] for p in saved(data_dir, identity))
     assert summaries == sorted([ZH_MAT, ZH_GEN])
 
 
-def test_revised_choice_encrypts_only_the_new_chosen_text(tmp_path, identity):
+def test_revised_choice_saves_only_the_new_chosen_text(tmp_path, identity):  # noqa: F811
     data_dir = tmp_path / "data"
     with running_app(data_dir, MaternityLLM()) as b:
         to_confirm(b)
@@ -352,7 +349,7 @@ def test_revised_choice_encrypts_only_the_new_chosen_text(tmp_path, identity):
         assert radios(b.last) == {"general": True, "maternity": False}  # reset to default
         b.post("/confirm", {"action": "confirm", "variant": "maternity"})
         expect_view(b, "ticket_issued")
-    payloads = decrypt_all(data_dir, identity)
+    payloads = saved(data_dir, identity)
     assert [p["summary"] for p in payloads] == [MAT_B]
     blob = json.dumps(payloads, ensure_ascii=False)
     assert not leaked(blob, (GEN_A, MAT_A, GEN_B))
@@ -387,7 +384,7 @@ class FailOnce:
 
 
 @pytest.mark.parametrize("path", END_PATHS)
-def test_both_texts_and_the_choice_are_wiped_with_the_session(tmp_path, identity, path):
+def test_both_texts_and_the_choice_are_wiped_with_the_session(tmp_path, identity, path):  # noqa: F811
     clock = FakeClock()
     data_dir = tmp_path / "data"
     settings = settings_for(
@@ -494,7 +491,7 @@ def _events(out: str) -> list[str]:
 
 
 @pytest.mark.parametrize("revise", [False, True], ids=["direct", "after_revise"])
-def test_logs_cannot_tell_a_maternity_session_apart(tmp_path, identity, logs, revise):
+def test_logs_cannot_tell_a_maternity_session_apart(tmp_path, identity, logs, revise):  # noqa: F811
     stream, raw = logs
     runs = {
         "offered_keep": (RAW_PREG, {"action": "confirm", "variant": "maternity"}),
@@ -510,7 +507,7 @@ def test_logs_cannot_tell_a_maternity_session_apart(tmp_path, identity, logs, re
             _run_session(b, text, form, revise and name != "gate_refused")
             if name == "offered_keep":
                 # Positive control: this run really offered and used the choice.
-                assert decrypt_all(tmp_path / f"data-{name}", identity)[0]["summary"] in (
+                assert saved(tmp_path / f"data-{name}", identity)[0]["summary"] in (
                     MAT_A,
                     MAT_B,
                 )
@@ -543,7 +540,7 @@ def test_logs_cannot_tell_a_maternity_session_apart(tmp_path, identity, logs, re
 # ---------------------------------------------------------------- 5.
 
 
-def test_keep_without_an_offer_saves_nothing(tmp_path, identity):
+def test_keep_without_an_offer_saves_nothing(tmp_path, identity):  # noqa: F811
     data_dir = tmp_path / "data"
     storage, cap = capturing_storage(data_dir)
     with running_app(data_dir, MaternityLLM(), storage=storage) as b:
@@ -585,7 +582,7 @@ def test_keep_without_an_offer_saves_nothing(tmp_path, identity):
 
 
 @pytest.mark.parametrize("case", list(GATE_CASES))
-def test_gate_never_offers_a_bad_variant(tmp_path, identity, case):
+def test_gate_never_offers_a_bad_variant(tmp_path, identity, case):  # noqa: F811
     member, summary, variant = GATE_CASES[case]
     data_dir = tmp_path / "data"
     with running_app(data_dir, MaternityLLM()) as b:
@@ -600,11 +597,11 @@ def test_gate_never_offers_a_bad_variant(tmp_path, identity, case):
         expect_view(b, "confirm_summary")
         b.post("/confirm", {"action": "confirm"})
         expect_view(b, "ticket_issued")
-    payloads = decrypt_all(data_dir, identity)
+    payloads = saved(data_dir, identity)
     assert [p["summary"] for p in payloads] == [summary]
 
 
-def test_feedback_never_offers_the_choice(tmp_path, identity):
+def test_feedback_never_offers_the_choice(tmp_path, identity):  # noqa: F811
     data_dir = tmp_path / "data"
     with running_app(data_dir, MaternityLLM()) as b:
         b.start("feedback", "ja")
@@ -616,17 +613,17 @@ def test_feedback_never_offers_the_choice(tmp_path, identity):
         expect_view(b, "confirm_summary")
         b.post("/confirm", {"action": "confirm"})
         # Changed 2026-12-16 (owner decision): feedback is queued for a public
-        # GitHub issue instead of being encrypted. Only the generalised text
+        # GitHub issue instead of being saved in the outbox. Only the generalised text
         # leaves the session, and no maternity variant is offered.
         expect_view(b, "feedback_sent")
-    assert decrypt_all(data_dir, identity) == []
+    assert saved(data_dir, identity) == []
     assert queued_feedback(data_dir) == [{"lang": "ja", "text": GEN_A}]
 
 
 # ---------------------------------------------------------------- 7.
 
 
-def test_texts_never_in_reprs_cookies_or_urls(tmp_path, identity):
+def test_texts_never_in_reprs_cookies_or_urls(tmp_path, identity):  # noqa: F811
     data_dir = tmp_path / "data"
     seen: list[httpx.Response] = []
     with running_app(data_dir, MaternityLLM()) as b:
@@ -698,7 +695,7 @@ def _confirm_form(html: str) -> str:
     return before.rsplit("<form", 1)[1] + after.split("</form>", 1)[0]
 
 
-def test_choice_is_a_plain_form_with_csrf_under_the_csp(tmp_path, identity):
+def test_choice_is_a_plain_form_with_csrf_under_the_csp(tmp_path, identity):  # noqa: F811
     data_dir = tmp_path / "data"
     with running_app(data_dir, MaternityLLM()) as b:
         to_confirm(b)
@@ -732,4 +729,4 @@ def test_choice_is_a_plain_form_with_csrf_under_the_csp(tmp_path, identity):
         csp = r.headers["content-security-policy"]
         assert "script-src 'self'" in csp and "style-src 'self'" in csp
         assert "unsafe-inline" not in csp
-    assert [p["summary"] for p in decrypt_all(data_dir, identity)] == [MAT_A]
+    assert [p["summary"] for p in saved(data_dir, identity)] == [MAT_A]
