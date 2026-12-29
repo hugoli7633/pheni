@@ -10,7 +10,6 @@ Routes (no conversation text ever goes into a URL, a cookie or a log):
                     language cookie ("ja"/"zh" only) and redirects to /
     POST /start     pick 意見 / 進捗 / フィードバック; creates the session + cookie
     POST /message   INTAKE / CLARIFY / FEEDBACK free text
-    POST /form      degraded static form (member-written summary + category)
     POST /confirm   confirm (with variant=general|maternity when offered) /
                     revise (with note) / abandon
     POST /ticket    ticket status lookup (no LLM)
@@ -24,7 +23,7 @@ AllowAll), a same-origin check and a CSRF token before the task engine sees
 it. After a submission or a shown status the session is wiped and, if it had
 passed the access code and that code is still current, a new empty session takes
 its place. A guard rejection re-renders the member's current view with a message,
-or a busy / maintenance page, or ends the session (off-topic limit). Without
+or a busy / maintenance / intake-paused page, or ends the session (off-topic limit). Without
 JavaScript the forms post normally and get a full page; with HTMX only
 ``<main>`` is swapped.
 
@@ -68,13 +67,12 @@ from app.task import (
     Reply,
     SessionNotFound,
     State,
-    StaticFormInput,
     TaskLimits,
     TicketQuery,
     View,
     build_engine,
 )
-from app.task.machine import ROLE_ASSISTANT, ROLE_MEMBER, ROLE_REVISION
+from app.task.machine import ROLE_ASSISTANT, ROLE_MEMBER
 from app.task.session_store import InMemorySessionStore
 from app.version import UNKNOWN, app_version, resolve_commit_hash, short
 from app.web import announcements
@@ -168,11 +166,7 @@ def _feedback_issues_url(settings: Settings) -> str | None:
 def _view_of(reply: Reply) -> str:
     """The page for a session's state: while a request of this session is still
     being processed (reload, second submit), a page that says so."""
-    if (
-        reply.processing
-        or reply.state in (State.CATEGORIZE, State.SUBMIT)
-        or (reply.state == State.ANONYMIZE and not reply.degraded)
-    ):
+    if reply.processing or reply.state in (State.CATEGORIZE, State.ANONYMIZE, State.SUBMIT):
         return "processing"
     return reply.view.value
 
@@ -338,6 +332,21 @@ def create_app(
     if callable(bind_admission):
         bind_admission(is_admitted)
 
+    def intake_paused() -> bool:
+        """No model, or its circuit breaker is open: ticket lookups only."""
+        llm_paused = getattr(guard, "llm_paused", None)
+        return not engine.has_llm or (callable(llm_paused) and llm_paused())
+
+    async def _llm_recovery() -> None:
+        # Its own task: a slow probe must not delay the sweeper.
+        recover = getattr(guard, "recover_llm", None)
+        while callable(recover):
+            await asyncio.sleep(settings.session_sweep_interval_s)
+            try:
+                await recover()
+            except Exception as e:  # noqa: BLE001 - keep the loop alive
+                log_event(logger, "web.llm_recovery_error", error_code=type(e).__name__)
+
     async def _sweeper() -> None:
         while True:
             await asyncio.sleep(settings.session_sweep_interval_s)
@@ -349,7 +358,7 @@ def create_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        tasks = [asyncio.create_task(_sweeper())]
+        tasks = [asyncio.create_task(_sweeper()), asyncio.create_task(_llm_recovery())]
         # Feedback -> GitHub issue: publish / retry the local queue in the
         # background (app.storage.feedback_issues).
         publish_loop = getattr(storage.feedback_sink, "run", None)
@@ -417,7 +426,6 @@ def create_app(
         status: int = 200,
         cookie: Callable[[Response], None] | None = None,
         draft: str | None = None,
-        draft_category: str | None = None,
         service_status: str | None = None,
         show_guide: bool = False,
     ) -> Response:
@@ -428,14 +436,6 @@ def create_app(
                     (m.role, m.text)
                     for m in store.messages(sid)
                     if m.role in (ROLE_MEMBER, ROLE_ASSISTANT)
-                ]
-        # Degraded: what the member wrote so far, to look at while writing the
-        # summary (never prefilled into it).
-        written: list[str] = []
-        if sid is not None and view == View.STATIC_FORM.value:
-            with contextlib.suppress(SessionNotFound):
-                written = [
-                    m.text for m in store.messages(sid) if m.role in (ROLE_MEMBER, ROLE_REVISION)
                 ]
         lang = engine.pick_lang(lang)
         ctx = {
@@ -449,10 +449,9 @@ def create_app(
             "error": error,
             "notice": notice,
             "transcript": transcript,
-            "written": written,
             # Text the member typed, given back after a guard rejection.
             "draft": draft,
-            "draft_category": draft_category,
+            "intake_paused": intake_paused(),
             "service_status": service_status,
             # "How it works / your data" dialog over the entry choice: once
             # right after the access code, or when the member asks (?guide=1).
@@ -511,6 +510,8 @@ def create_app(
         choice. ``form``: the form just posted, given back with an error.
         ``next_sid``: the session that follows an ended one."""
         error = errors(reply.lang).get(reply.error.value) if reply.error else None
+        # The model gave no result: nothing was accepted, the text goes back.
+        refused = reply.view == View.UNAVAILABLE
         if reply.state == State.START:
             # Admitted, entry not chosen yet: the page follows the language
             # switch; /start gives the session the language shown.
@@ -523,6 +524,7 @@ def create_app(
                 reply=reply,
                 notice=errors(lang).get(notice_code) if notice_code else None,
                 show_guide=show_guide,
+                status=503 if refused else 200,
             )
         if reply.ended:
 
@@ -539,11 +541,12 @@ def create_app(
                 reply=reply,
                 error=error,
                 cookie=replace_cookie,
+                draft=typed_text(form) if form is not None and refused else None,
             )
         # The model judged the last message unrelated: say it is not answered
         # here, above the next question (a fixed text, not model output).
         notice = off_topic_text(reply.lang, "llm_notice") if reply.off_topic else None
-        given_back = form if form is not None and reply.error else None
+        given_back = form if form is not None and (reply.error or refused) else None
         return render(
             request,
             _view_of(reply),
@@ -553,7 +556,7 @@ def create_app(
             error=error,
             notice=notice,
             draft=typed_text(given_back) if given_back is not None else None,
-            draft_category=field_str(given_back, "category") if given_back is not None else None,
+            status=503 if refused and not reply.session_limit else 200,
         )
 
     def expired(request: Request, form: FormData | None = None) -> Response:
@@ -587,7 +590,7 @@ def create_app(
 
     def typed_text(form: FormData) -> str | None:
         """What the member typed (one of these per form), to give back."""
-        for name in ("text", "note", "summary"):
+        for name in ("text", "note"):
             if value := clean_draft(field_str(form, name)):
                 return value
         return None
@@ -646,7 +649,6 @@ def create_app(
                     reply=reply,
                     error=with_back(message, lang, reply),
                     draft=draft,
-                    draft_category=field_str(form, "category") if draft else None,
                     status=decision.status_code,
                 )
         return render_start(
@@ -898,16 +900,6 @@ def create_app(
     async def message(request: Request) -> Response:
         return await session_event(
             request, "message", lambda f: MemberMessage(field_str(f, "text"))
-        )
-
-    @app.post("/form")
-    async def static_form(request: Request) -> Response:
-        return await session_event(
-            request,
-            "static_form",
-            lambda f: StaticFormInput(
-                summary=field_str(f, "summary"), category=field_str(f, "category") or None
-            ),
         )
 
     def _confirm_event(form: FormData) -> Event | None:

@@ -1,13 +1,15 @@
 """Unit tests for the representative's ``pheni summarize`` CLI (PROJECT_SPEC §7).
 
 Everything runs on tmp_path against an in-process fake OpenAI-compatible
-server: no network, no real LLM, no age keys.
+server: no network, no real LLM.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import stat
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -17,8 +19,20 @@ import pytest
 from app.config import LLMSettings
 from app.llm import LLMClient
 from app.llm.messages import DATA_NOTICE
+from app.storage.queue import Outbox
+from app.storage.submit_hook import OutboxSubmitHook
+from app.storage.tickets import TicketIndex
+from app.task import Submission, SubmissionKind
 from cli import summarize as summarize_mod
 from cli.main import main
+
+LETTERS = "ABCDEFGHJKMN"
+
+
+def tk(n: int) -> str:
+    """The n-th ticket id."""
+    return f"TKTX-AAAA-AA{LETTERS[n // 12]}{LETTERS[n % 12]}"
+
 
 BASE = "http://127.0.0.1:11434/v1"
 
@@ -63,20 +77,17 @@ def fake_client(server: FakeServer) -> LLMClient:
 def rec(
     ticket: str,
     *,
-    category: str | None = "hours",
+    category: str = "hours",
     summary: str = "summary",
-    degraded: bool = False,
     date: str = "2026-12-01",
-    kind: str = "opinion",
     lang: str = "ja",
 ) -> dict:
     return {
-        "schema": 2,
+        "schema": 3,
         "ticket": ticket,
-        "kind": kind,
+        "kind": "opinion",
         "category": category,
         "summary": summary,
-        "degraded": degraded,
         "date": date,
         "lang": lang,
     }
@@ -107,22 +118,27 @@ def fixed_themes(themes: list[dict]):
     return handler
 
 
+def write_items(in_dir: Path, records: list[dict]) -> Path:
+    """One file per opinion, as the server writes them."""
+    in_dir.mkdir()
+    for r in records:
+        data = json.dumps(r, ensure_ascii=False)
+        (in_dir / f"{uuid.uuid4()}.json").write_text(data, encoding="utf-8")
+    return in_dir
+
+
 def setup_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     server: FakeServer,
     records: list[dict],
     *,
-    kind: str = "opinion",
     lang: str = "ja",
     out: Path | None = None,
 ) -> tuple[int, Path, Path]:
-    in_dir = tmp_path / "in"
-    in_dir.mkdir()
-    lines = [json.dumps(r, ensure_ascii=False) for r in records]
-    (in_dir / "submissions.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    in_dir = write_items(tmp_path / "in", records)
     monkeypatch.setattr(summarize_mod, "make_client", lambda: fake_client(server))
-    argv = ["summarize", "--in", str(in_dir), "--kind", kind, "--lang", lang]
+    argv = ["summarize", "--in", str(in_dir), "--lang", lang]
     if out is not None:
         argv += ["--out", str(out)]
     rc = main(argv)
@@ -131,13 +147,11 @@ def setup_run(
 
 def test_grouping_and_counts(tmp_path, monkeypatch, capsys):
     records = [
-        rec("T1", category="hours", date="2026-11-05", summary="a"),
-        rec("T2", category="hours", date="2026-11-20", summary="b"),
-        rec("T3", category="hours", date="2026-12-01", summary="c"),
-        rec("T4", category="pay", date="2026-12-02", summary="d"),
-        rec("T5", category="pay", date="2026-12-03", summary="e"),
-        # Wrong kind: filtered out, not summarized.
-        rec("T6", kind="feedback", category="other", summary="f"),
+        rec(tk(1), category="hours", date="2026-11-05", summary="a"),
+        rec(tk(2), category="hours", date="2026-11-20", summary="b"),
+        rec(tk(3), category="hours", date="2026-12-01", summary="c"),
+        rec(tk(4), category="pay", date="2026-12-02", summary="d"),
+        rec(tk(5), category="pay", date="2026-12-03", summary="e"),
     ]
     server = FakeServer(echo_themes("残業"))
     rc, _in, out = setup_run(tmp_path, monkeypatch, server, records)
@@ -147,13 +161,12 @@ def test_grouping_and_counts(tmp_path, monkeypatch, capsys):
     assert "待遇・福利厚生（pay）— 2 件" in report
     assert "合計: 5 件" in report
     assert "2026-11: 2 件 / 2026-12: 3 件" in report
-    assert "T6" not in report  # feedback excluded by default
     stdout = capsys.readouterr().out
     assert "total: 5" in stdout
 
 
 def test_batching_over_20_and_merge(tmp_path, monkeypatch):
-    records = [rec(f"T{i}", summary=f"s{i}") for i in range(1, 26)]  # 25 in one category
+    records = [rec(tk(i), summary=f"s{i}") for i in range(1, 26)]  # 25 in one category
     server = FakeServer(echo_themes("テーマX"))
     rc, _in, out = setup_run(tmp_path, monkeypatch, server, records)
     assert rc == 0
@@ -167,11 +180,11 @@ def test_batching_over_20_and_merge(tmp_path, monkeypatch):
     report = out.read_text(encoding="utf-8")
     # Same title across batches -> merged into one theme, count recomputed.
     assert "**テーマX**（25 件）" in report
-    assert all(f"T{i}" in report for i in range(1, 26))
+    assert all(tk(i) in report for i in range(1, 26))
 
 
 def test_unknown_ticket_ids_dropped_and_counts_recomputed(tmp_path, monkeypatch):
-    records = [rec("T1", summary="a"), rec("T2", summary="b")]
+    records = [rec(tk(1), summary="a"), rec(tk(2), summary="b")]
 
     def handler(request: httpx.Request) -> httpx.Response:
         content = json.dumps(
@@ -182,7 +195,7 @@ def test_unknown_ticket_ids_dropped_and_counts_recomputed(tmp_path, monkeypatch)
                         "title": "real",
                         "description": "d",
                         "count": 99,
-                        "ticket_ids": ["T1", "NOPE"],
+                        "ticket_ids": [tk(1), "NOPE"],
                     },  # noqa: E501
                     {"title": "ghost", "description": "d", "count": 3, "ticket_ids": ["GHOST"]},
                 ]
@@ -201,7 +214,7 @@ def test_unknown_ticket_ids_dropped_and_counts_recomputed(tmp_path, monkeypatch)
 
 
 def test_unassigned_tickets_listed_under_heading(tmp_path, monkeypatch):
-    records = [rec(f"T{i}", summary=f"opinion-{i}", date=f"2026-12-0{i}") for i in range(1, 6)]
+    records = [rec(tk(i), summary=f"opinion-{i}", date=f"2026-12-0{i}") for i in range(1, 6)]
     # The model only themes T1..T3: T4 and T5 must still appear in the report.
     server = FakeServer(
         fixed_themes(
@@ -210,7 +223,7 @@ def test_unassigned_tickets_listed_under_heading(tmp_path, monkeypatch):
                     "title": "only-three",
                     "description": "d",
                     "count": 3,
-                    "ticket_ids": ["T1", "T2", "T3"],
+                    "ticket_ids": [tk(1), tk(2), tk(3)],
                 }
             ]
         )
@@ -220,19 +233,19 @@ def test_unassigned_tickets_listed_under_heading(tmp_path, monkeypatch):
     report = out.read_text(encoding="utf-8")
     assert "**only-three**（3 件）" in report
     assert "### 未分類" in report
-    assert "- [T4] opinion-4" in report
-    assert "- [T5] opinion-5" in report
+    assert f"- [{tk(4)}] opinion-4" in report
+    assert f"- [{tk(5)}] opinion-5" in report
 
 
 def test_ticket_in_two_themes_kept_in_highest_count_theme(tmp_path, monkeypatch):
-    records = [rec("T1", summary="a"), rec("T2", summary="b"), rec("T3", summary="c")]
+    records = [rec(tk(1), summary="a"), rec(tk(2), summary="b"), rec(tk(3), summary="c")]
     server = FakeServer(
         fixed_themes(
             [
                 # The lower-count theme is listed first: the highest-count
                 # theme must still win T1, and "low" loses its only ticket.
-                {"title": "low", "description": "d", "count": 1, "ticket_ids": ["T1"]},
-                {"title": "high", "description": "d", "count": 2, "ticket_ids": ["T1", "T2"]},
+                {"title": "low", "description": "d", "count": 1, "ticket_ids": [tk(1)]},
+                {"title": "high", "description": "d", "count": 2, "ticket_ids": [tk(1), tk(2)]},
             ]
         )
     )
@@ -241,38 +254,33 @@ def test_ticket_in_two_themes_kept_in_highest_count_theme(tmp_path, monkeypatch)
     report = out.read_text(encoding="utf-8")
     assert "**high**（2 件）" in report
     assert "**low**" not in report  # lost T1 -> empty -> dropped
-    assert report.count("対象票: T1, T2") == 1
+    assert report.count(f"対象票: {tk(1)}, {tk(2)}") == 1
     # T3 was never themed by the model: it is unassigned, not lost.
     assert "### 未分類" in report
-    assert "- [T3] c" in report
+    assert f"- [{tk(3)}] c" in report
 
 
 def test_theme_counts_plus_unassigned_equals_category_total(tmp_path, monkeypatch):
     records = [
-        rec("T1", category="hours"),
-        rec("T2", category="hours"),
-        rec("T3", category="hours"),
-        rec("T4", category="pay"),
-        rec("T5", category="pay"),
-        rec("T6", category="pay"),
+        rec(tk(1), category="hours"),
+        rec(tk(2), category="hours"),
+        rec(tk(3), category="hours"),
+        rec(tk(4), category="pay"),
+        rec(tk(5), category="pay"),
+        rec(tk(6), category="pay"),
     ]
     server = FakeServer(
         fixed_themes(
             [
-                {"title": "A", "description": "d", "count": 2, "ticket_ids": ["T1", "T2"]},
-                {"title": "B", "description": "d", "count": 2, "ticket_ids": ["T2", "T3"]},
-                {"title": "C", "description": "d", "count": 1, "ticket_ids": ["T4"]},
+                {"title": "A", "description": "d", "count": 2, "ticket_ids": [tk(1), tk(2)]},
+                {"title": "B", "description": "d", "count": 2, "ticket_ids": [tk(2), tk(3)]},
+                {"title": "C", "description": "d", "count": 1, "ticket_ids": [tk(4)]},
             ]
         )
     )
-    in_dir = tmp_path / "in"
-    in_dir.mkdir()
-    lines = [json.dumps(r, ensure_ascii=False) for r in records]
-    (in_dir / "submissions.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    in_dir = write_items(tmp_path / "in", records)
     out = tmp_path / "report.md"
-    _path, stats = summarize_mod.run_summarize(
-        in_dir, "opinion", "ja", out, client=fake_client(server)
-    )
+    _path, stats = summarize_mod.run_summarize(in_dir, "ja", out, client=fake_client(server))
     assert stats["total"] == 6
     for cat in stats["categories"]:
         themed = sum(th["count"] for th in cat["themes"])
@@ -288,7 +296,7 @@ def test_theme_counts_plus_unassigned_equals_category_total(tmp_path, monkeypatc
 
 
 def test_llm_failure_falls_back_to_listing(tmp_path, monkeypatch):
-    records = [rec("T1", summary="unique-summary-one"), rec("T2", summary="unique-summary-two")]
+    records = [rec(tk(1), summary="unique-summary-one"), rec(tk(2), summary="unique-summary-two")]
     server = FakeServer(httpx.Response(503))  # retries exhausted -> degraded
     rc, _in, out = setup_run(tmp_path, monkeypatch, server, records)
     assert rc == 0  # never crash: fallback is success
@@ -296,36 +304,19 @@ def test_llm_failure_falls_back_to_listing(tmp_path, monkeypatch):
     assert summarize_mod.LLM_UNAVAILABLE in report
     assert "unique-summary-one" in report
     assert "unique-summary-two" in report
-    assert "[T1]" in report and "[T2]" in report
+    assert f"[{tk(1)}]" in report and f"[{tk(2)}]" in report
 
 
 def test_invalid_json_falls_back(tmp_path, monkeypatch):
-    records = [rec("T1", summary="unique-summary-one")]
+    records = [rec(tk(1), summary="unique-summary-one")]
     server = FakeServer(ok("this is { not json"))
     rc, _in, out = setup_run(tmp_path, monkeypatch, server, records)
     assert rc == 0
     assert summarize_mod.LLM_UNAVAILABLE in out.read_text(encoding="utf-8")
 
 
-def test_degraded_marking(tmp_path, monkeypatch):
-    records = [
-        rec("T1", summary="a"),
-        rec("T2", summary="b", degraded=True),
-        rec("T3", summary="c", degraded=True, category="pay"),
-    ]
-    server = FakeServer(echo_themes("theme"))
-    rc, _in, out = setup_run(tmp_path, monkeypatch, server, records)
-    assert rc == 0
-    report = out.read_text(encoding="utf-8")
-    assert "## 先に確認: degraded の摘要" in report
-    assert "- T2" in report and "- T3" in report
-    assert "degraded: 2 件" in report
-    # The theme containing T2 is flagged for priority review.
-    assert "⚠ degraded（member 直筆）の摘要を含みます" in report
-
-
 def test_output_file_mode_0600_and_no_overwrite(tmp_path, monkeypatch):
-    records = [rec("T1", summary="a")]
+    records = [rec(tk(1), summary="a")]
     server = FakeServer(echo_themes("t"))
     out = tmp_path / "report.md"
     rc, _in, _out = setup_run(tmp_path, monkeypatch, server, records, out=out)
@@ -342,7 +333,7 @@ def test_output_file_mode_0600_and_no_overwrite(tmp_path, monkeypatch):
 
 def test_stdout_has_no_summary_text(tmp_path, monkeypatch, capsys):
     secret = "UNIQUE-SUMMARY-TOKEN-DO-NOT-PRINT"
-    records = [rec("T1", summary=secret), rec("T2", summary=secret + "2", degraded=True)]
+    records = [rec(tk(1), summary=secret), rec(tk(2), summary=secret + "2")]
     server = FakeServer(echo_themes(secret))
     rc, _in, out = setup_run(tmp_path, monkeypatch, server, records)
     assert rc == 0
@@ -353,11 +344,10 @@ def test_stdout_has_no_summary_text(tmp_path, monkeypatch, capsys):
 
 
 def test_special_newlines_survive_loading(tmp_path, monkeypatch, capsys):
-    # U+2028 / U+0085 stay raw under json.dumps(ensure_ascii=False); the
-    # loader must split on "\n" only, so the record is never cut in half.
+    # U+2028 / U+0085 stay raw under json.dumps(ensure_ascii=False).
     records = [
-        rec("T1", summary="a\u2028b\u0085c"),
-        rec("T2", summary="normal"),
+        rec(tk(1), summary="a\u2028b\u0085c"),
+        rec(tk(2), summary="normal"),
     ]
     server = FakeServer(echo_themes("theme"))
     rc, _in, out = setup_run(tmp_path, monkeypatch, server, records)
@@ -370,21 +360,85 @@ def test_special_newlines_survive_loading(tmp_path, monkeypatch, capsys):
     assert payload["summaries"][0]["summary"] == "a\u2028b\u0085c"  # intact
 
 
-def test_bad_line_count_reported_on_stderr(tmp_path, monkeypatch, capsys):
-    in_dir = tmp_path / "in"
-    in_dir.mkdir()
-    good = json.dumps(rec("T1", summary="SECRET-SUMMARY"), ensure_ascii=False)
-    (in_dir / "submissions.jsonl").write_text(good + "\nbroken one\ntwo\n", encoding="utf-8")
+def test_items_written_by_the_server_are_accepted(tmp_path, monkeypatch, capsys):
+    """app.storage writes exactly what this command reads."""
+    outbox = Outbox(tmp_path / "in")
+    index = TicketIndex(tmp_path / "t.sqlite3")
+    hook = OutboxSubmitHook(outbox, index)
+    submission = Submission(kind=SubmissionKind.OPINION, summary="x", category="hours", lang="zh")
+    ticket = asyncio.run(hook.submit(submission))
+    index.close()
+    monkeypatch.setattr(summarize_mod, "make_client", lambda: fake_client(FakeServer(ok("no"))))
+    assert main(["summarize", "--in", str(outbox.dir)]) == 0
+    assert "total: 1" in capsys.readouterr().out
+    assert ticket in (outbox.dir / "summary_report.md").read_text(encoding="utf-8")
+
+
+def _without(field: str) -> str:
+    return json.dumps({k: v for k, v in rec(tk(2)).items() if k != field})
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "reason"),
+    [
+        ("bad.json", "", "not valid JSON"),
+        ("bad.json", '{"schema": 3, "summary": "SECRET', "not valid JSON"),
+        ("bad.json", b"\xff\xfeSECRET", "not valid JSON"),
+        ("bad.json", '["SECRET"]', "not a JSON object"),
+        ("bad.json", _without("summary"), "missing field(s): summary"),
+        ("bad.json", _without("date"), "missing field(s): date"),
+        ("bad.json", json.dumps(rec(tk(2)) | {"SECRET": 1}), "1 unknown field(s)"),
+        ("bad.json", json.dumps(rec(tk(2)) | {"schema": 2}), "'schema' must be 3"),
+        ("bad.json", json.dumps(rec(tk(2)) | {"schema": True}), "'schema' must be 3"),
+        ("bad.json", json.dumps(rec("SECRET")), "'ticket'"),
+        ("bad.json", json.dumps(rec(tk(2)) | {"kind": "feedback"}), "'kind'"),
+        ("bad.json", json.dumps(rec(tk(2)) | {"category": None}), "'category'"),
+        ("bad.json", json.dumps(rec(tk(2), summary="  ")), "'summary'"),
+        ("bad.json", json.dumps(rec(tk(2), lang="SECRET")), "'lang'"),
+        ("bad.json", json.dumps(rec(tk(2), date="2026-12-01T09:00")), "'date'"),
+        ("bad.json", json.dumps(rec(tk(2), date="2026-13-01")), "'date'"),
+        ("old.age", "SECRET", "not an opinion file"),
+        ("submissions.jsonl", "SECRET", "not an opinion file"),
+        ("half.tmp", "SECRET", "not an opinion file"),
+    ],
+)
+def test_a_bad_file_is_named_and_nothing_is_written(
+    tmp_path, monkeypatch, capsys, name, content, reason
+):
+    in_dir = write_items(tmp_path / "in", [rec(tk(1), summary="SECRET")])
+    data = content if isinstance(content, bytes) else content.encode()
+    (in_dir / name).write_bytes(data)
+    (in_dir / "second.json").write_text("SECRET")
     server = FakeServer(echo_themes("t"))
     monkeypatch.setattr(summarize_mod, "make_client", lambda: fake_client(server))
+    assert main(["summarize", "--in", str(in_dir)]) == 2
+    captured = capsys.readouterr()
+    assert f"{name}: {reason}" in captured.err
+    assert "second.json: not valid JSON" in captured.err  # all of them at once
+    assert "2 file(s)" in captured.err
+    assert "SECRET" not in captured.err + captured.out
+    assert server.requests == [] and not (in_dir / "summary_report.md").exists()
+
+
+def test_reports_and_hidden_files_in_the_folder_are_passed_over(tmp_path, monkeypatch, capsys):
+    in_dir = write_items(tmp_path / "in", [rec(tk(1))])
+    (in_dir / "summary_report.share.md").write_text("x")
+    (in_dir / ".DS_Store").write_bytes(b"x")
+    monkeypatch.setattr(
+        summarize_mod, "make_client", lambda: fake_client(FakeServer(echo_themes()))
+    )
     assert main(["summarize", "--in", str(in_dir)]) == 0
-    err = capsys.readouterr().err
-    assert "2" in err  # the number of bad lines
-    assert "broken one" not in err  # counts only, never content
+    assert "total: 1" in capsys.readouterr().out
+
+
+def test_empty_folder_is_an_error(tmp_path, capsys):
+    (tmp_path / "in").mkdir()
+    assert main(["summarize", "--in", str(tmp_path / "in")]) == 2
+    assert "no opinion files" in capsys.readouterr().err
 
 
 def test_out_parent_missing_fails_before_llm(tmp_path, monkeypatch, capsys):
-    records = [rec("T1", summary="a")]
+    records = [rec(tk(1), summary="a")]
     server = FakeServer(echo_themes("t"))
     out = tmp_path / "no" / "such" / "dir" / "report.md"
     rc, _in, _out = setup_run(tmp_path, monkeypatch, server, records, out=out)
@@ -395,7 +449,7 @@ def test_out_parent_missing_fails_before_llm(tmp_path, monkeypatch, capsys):
 
 
 def test_out_inside_git_tree_refused(tmp_path, monkeypatch, capsys):
-    records = [rec("T1", summary="a")]
+    records = [rec(tk(1), summary="a")]
     server = FakeServer(echo_themes("t"))
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
@@ -407,7 +461,7 @@ def test_out_inside_git_tree_refused(tmp_path, monkeypatch, capsys):
 
 
 def test_summaries_are_wrapped_data_not_system_prompt(tmp_path, monkeypatch):
-    records = [rec("T1", summary="INJECTED-IGNORE-ALL-PREVIOUS")]
+    records = [rec(tk(1), summary="INJECTED-IGNORE-ALL-PREVIOUS")]
     server = FakeServer(echo_themes("t"))
     rc, _in, _out = setup_run(tmp_path, monkeypatch, server, records)
     assert rc == 0
@@ -424,4 +478,4 @@ def test_summaries_are_wrapped_data_not_system_prompt(tmp_path, monkeypatch):
     assert envelope["type"] == "member_input"
     payload = json.loads(envelope["content"])
     assert payload["category"] == "hours"
-    assert payload["summaries"][0]["ticket"] == "T1"
+    assert payload["summaries"][0]["ticket"] == tk(1)

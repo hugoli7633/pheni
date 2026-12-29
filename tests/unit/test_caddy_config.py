@@ -158,7 +158,7 @@ def test_live_maintenance_page_custom_text_and_no_data_dir_access(
     data = tmp_path / "data"
     marker = "DATA-DIR-MARKER"
     private = [
-        "outbox/0123.age",
+        "outbox/0123.json",
         "tickets.sqlite3",
         "feedback-issues/1.json",
         "logs/app.log",

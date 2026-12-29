@@ -38,8 +38,8 @@ RCLONE_BIN=${PHENI_RCLONE:-$(command -v rclone 2>/dev/null || printf '%s' "$HOME
 # The wrappers read this; launchd cannot source the env file itself, so the
 # path is baked into the rendered plist (default: ~/.config/pheni/pheni.env).
 ENV_FILE=${PHENI_ENV_FILE:-$HOME/.config/pheni/pheni.env}
-# Load order: the model first, so the app finds it when it starts (it falls
-# back to the static form while the model is still loading). The upload job
+# Load order: the model first, so the app finds it when it starts (without
+# it, what a member sends is given back to them). The upload job
 # last: it only moves what the app has already written.
 LABELS="com.pheni.llm com.pheni.app com.pheni.caddy com.pheni.upload"
 
@@ -86,7 +86,6 @@ done
 
 if [ ! -f "$ENV_FILE" ]; then
 	printf 'WARNING: env file %s does not exist. Create it (mode 0600) with at least:\n' "$ENV_FILE"
-	printf '  PHENI_AGE_RECIPIENTS=age1...   (the representative age PUBLIC key)\n'
 	printf '  PHENI_DATA_DIR=%s\n' "$DATA_DIR"
 	printf '  PHENI_CADDY_ROOT=%s/deploy/caddy\n' "$REPO_DIR"
 	printf '  PHENI_LLM_BASE_URL=http://127.0.0.1:8090/v1\n'

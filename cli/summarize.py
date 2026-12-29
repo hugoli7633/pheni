@@ -1,7 +1,8 @@
-"""``pheni summarize`` — cluster and summarize decrypted submissions locally.
+"""``pheni summarize`` — cluster and summarize the members' opinions locally.
 
-PROJECT_SPEC.md §7: runs on the representative's own computer, reads the
-``submissions.jsonl`` that ``pheni decrypt`` produced, groups the anonymised
+PROJECT_SPEC.md §7: runs on the representative's own computer, reads a folder of
+opinion files (``<uuid>.json``, synced from the representative's Google Drive
+with rclone; this command never calls rclone), groups the anonymised
 summaries by category and asks the **local** LLM (same configuration as the
 chat service: ``PHENI_LLM_BASE_URL`` / ``PHENI_LLM_MODEL`` /
 ``PHENI_LLM_API_KEY`` plus the egress allowlist of :mod:`app.llm.egress`) to
@@ -16,12 +17,14 @@ Privacy rules this module follows:
   §1.5). They are passed to the LLM as a JSON data envelope in the *user*
   message (:func:`app.llm.messages.build_messages`), never concatenated into
   the system prompt.
-* The report is written mode 0600 with ``O_EXCL`` (never overwrites), like
-  the ``decrypt`` outputs; stdout carries only the output path and totals,
-  never summary text.
+* The report is written mode 0600 with ``O_EXCL`` (never overwrites); stdout
+  carries only the output path and totals, never summary text.
+* Every file must be a complete opinion with exactly the known fields. If any
+  is not, all of them are named with the reason (field names, never values) and
+  no report is written: an opinion must not go missing unnoticed.
 
 Exit codes: 0 ok (including the LLM-unavailable fallback), 2 usage/data
-error (missing input, ``--out`` exists, no valid submissions).
+error (missing input, a file that is not a valid opinion, ``--out`` exists).
 """
 
 from __future__ import annotations
@@ -43,8 +46,9 @@ from pydantic import BaseModel, Field
 
 from app.config import load_settings
 from app.llm import LLMClient, build_messages
+from app.storage.queue import ITEM_FIELDS
+from app.storage.submit_hook import SCHEMA_VERSION, normalize_ticket_id
 from app.task.categories import CategoryConfigError, load_categories
-from cli.decrypt import inside_git_tree
 
 # At most this many summaries per LLM call; larger categories are batched
 # and the themes merged afterwards.
@@ -61,45 +65,32 @@ _HEADER = re.compile(r"\A\s*<!--.*?-->\s*", re.DOTALL)
 # Report strings, by language ("ja" is the base language).
 TEXT: dict[str, dict[str, str]] = {
     "ja": {
-        "title_opinion": "意見サマリーレポート",
-        "title_feedback": "システムフィードバック サマリーレポート",
+        "title": "意見サマリーレポート",
         "kind": "対象種別",
         "period": "対象期間",
         "total": "合計",
         "monthly": "月別",
         "items": "件",
-        "degraded_total": "degraded: {n} 件",
-        "priority": "先に確認: degraded の摘要（member 直筆・未匿名化）",
-        "priority_note": "degraded の摘要は LLM の匿名化を通っていないため、"
-        "テーマに含める前に、原文に近い形で先に確認してください。",
         "category": "{label}（{id}）— {n} 件",
         "themes": "テーマ（件数の多い順）",
         "no_themes": "（テーマが見つかりませんでした）",
         "unassigned": "未分類",
         "tickets": "対象票",
-        "theme_degraded": "⚠ degraded（member 直筆）の摘要を含みます — 先に確認してください",
         "fallback_list": "摘要一覧（LLM なし）",
-        "degraded_tag": "degraded",
     },
     "zh": {
-        "title_opinion": "意见汇总报告",
-        "title_feedback": "系统反馈汇总报告",
+        "title": "意见汇总报告",
         "kind": "对象类别",
         "period": "覆盖期间",
         "total": "合计",
         "monthly": "按月",
         "items": "条",
-        "degraded_total": "degraded: {n} 条",
-        "priority": "请先确认: degraded 摘要（成员直笔、未匿名化）",
-        "priority_note": "degraded 摘要没有经过 LLM 匿名化，请在主题之外先以接近原文的形式确认。",
         "category": "{label}（{id}）— {n} 条",
         "themes": "主题（按件数降序）",
         "no_themes": "（未找到主题）",
         "unassigned": "未归类",
         "tickets": "目标票",
-        "theme_degraded": "⚠ 包含 degraded（成员直笔）摘要 — 请先确认",
         "fallback_list": "摘要列表（无 LLM）",
-        "degraded_tag": "degraded",
     },
 }
 UNCATEGORIZED_LABEL = {"ja": "（未分類）", "zh": "（未分类）"}
@@ -125,7 +116,6 @@ class CategoryGroup:
     records: list[dict[str, Any]]
     themes: list[Theme] | None  # None = LLM unavailable for this category
     unassigned: list[dict[str, Any]]  # input tickets in no theme (None themes: unused)
-    degraded_tickets: list[str]
 
 
 def _fail(msg: str) -> int:
@@ -142,21 +132,41 @@ def _load_prompt(lang: str) -> str:
     return text
 
 
-def _valid_record(payload: Any) -> bool:
-    return (
-        isinstance(payload, dict)
-        and isinstance(payload.get("ticket"), str)
-        and payload["ticket"]
-        and payload.get("kind") in ("opinion", "feedback")
-        and (payload.get("category") is None or isinstance(payload["category"], str))
-        and isinstance(payload.get("summary"), str)
-        and isinstance(payload.get("degraded"), bool)
-        and _is_iso_date(payload.get("date"))
-    )
+def inside_git_tree(path: Path) -> bool:
+    """True when ``path`` (or any parent) sits in a git working tree."""
+    return any((parent / ".git").exists() for parent in path.resolve().parents)
+
+
+def _problem(item: Any) -> str | None:
+    """Why ``item`` is not a complete opinion, or None. Names fields only,
+    never a value (no content in error messages)."""
+    if not isinstance(item, dict):
+        return "not a JSON object"
+    if missing := sorted(ITEM_FIELDS - set(item)):
+        return f"missing field(s): {', '.join(missing)}"
+    if extra := len(set(item) - ITEM_FIELDS):
+        # A name could be anything here, so it is not repeated.
+        return f"{extra} unknown field(s)"
+    if type(item["schema"]) is not int or item["schema"] != SCHEMA_VERSION:
+        return f"'schema' must be {SCHEMA_VERSION}"
+    ticket = item["ticket"]
+    if not isinstance(ticket, str) or normalize_ticket_id(ticket) != ticket:
+        return "'ticket' is not a ticket id"
+    if item["kind"] != "opinion":
+        return "'kind' must be opinion"
+    if not isinstance(item["category"], str) or not item["category"]:
+        return "'category' must be a category id"
+    if not isinstance(item["summary"], str) or not item["summary"].strip():
+        return "'summary' must be a non-empty string"
+    if item["lang"] not in ("ja", "zh"):
+        return "'lang' must be ja or zh"
+    if not _is_iso_date(item["date"]):
+        return "'date' must be YYYY-MM-DD"
+    return None
 
 
 def _is_iso_date(value: Any) -> bool:
-    if not isinstance(value, str):
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
         return False
     try:
         date.fromisoformat(value)
@@ -165,37 +175,42 @@ def _is_iso_date(value: Any) -> bool:
     return True
 
 
-def load_submissions(path: Path, kind: str) -> tuple[list[dict[str, Any]], int]:
-    """Read ``submissions.jsonl``; return (records of ``kind``, bad lines).
-
-    Lines are split on ``\n`` only: ``str.splitlines()`` would also break a
-    record at U+2028 / U+0085, which ``json.dumps(ensure_ascii=False)`` leaves
-    unescaped. Malformed lines are skipped and counted, never echoed
-    (privacy); the count is reported on stderr."""
+def load_opinions(in_dir: Path) -> list[dict[str, Any]]:
+    """Every opinion in ``in_dir``, by date. Raises ValueError naming each file
+    that is not one, whatever its suffix; only hidden files and Markdown
+    (reports this command and ``pheni draft`` write there) are passed over."""
     records: list[dict[str, Any]] = []
-    bad = 0
-    for line in path.read_text(encoding="utf-8").split("\n"):
-        if not line.strip():
+    problems: list[str] = []
+    for path in sorted(in_dir.iterdir()):
+        if path.name.startswith(".") or path.suffix == ".md":
+            continue
+        if path.suffix != ".json" or not path.is_file():
+            problems.append(f"{path.name}: not an opinion file (*.json)")
             continue
         try:
-            payload = json.loads(line)
+            item = json.loads(path.read_text(encoding="utf-8"))
+        except OSError as e:
+            problems.append(f"{path.name}: cannot be read ({type(e).__name__})")
+            continue
         except ValueError:
-            bad += 1
+            problems.append(f"{path.name}: not valid JSON")
             continue
-        if not _valid_record(payload) or payload["kind"] != kind:
-            if _valid_record(payload):
-                continue  # valid record of another kind: filtered out, not "bad"
-            bad += 1
-            continue
-        records.append(payload)
-    if bad:
-        print(
-            f"warning: skipped {bad} bad line(s) in {path.name}",
-            file=sys.stderr,
-            flush=True,
+        if problem := _problem(item):
+            problems.append(f"{path.name}: {problem}")
+        else:
+            records.append(item)
+    if problems:
+        raise ValueError(
+            f"{len(problems)} file(s) in {in_dir} cannot be used; no report was written:\n"
+            + "\n".join(f"  {p}" for p in problems)
         )
-    records.sort(key=lambda r: (str(r["date"]), r["ticket"]))
-    return records, bad
+    if not records:
+        # Easy to confuse with "no new opinions": say so.
+        raise ValueError(
+            f"no opinion files (*.json) in {in_dir}: check that the rclone sync path is right"
+        )
+    records.sort(key=lambda r: (r["date"], r["ticket"]))
+    return records
 
 
 def _category_label(category_id: str | None, labels: dict[str, str], lang: str) -> str:
@@ -228,10 +243,7 @@ async def _themes_for_category(
         batch = records[start : start + BATCH_SIZE]
         payload = {
             "category": category_id,
-            "summaries": [
-                {"ticket": r["ticket"], "summary": r["summary"], "degraded": r["degraded"]}
-                for r in batch
-            ],
+            "summaries": [{"ticket": r["ticket"], "summary": r["summary"]} for r in batch],
         }
         messages = build_messages(system_prompt, json.dumps(payload, ensure_ascii=False))
         result = await client.complete_json(messages, ThemeList, schema_name="ThemeList")
@@ -288,40 +300,27 @@ async def _themes_for_category(
 def _render(report_lang: str, kind: str, groups: list[CategoryGroup], stats: dict[str, Any]) -> str:
     t = TEXT[report_lang]
     lines: list[str] = []
-    title = t["title_feedback"] if kind == "feedback" else t["title_opinion"]
-    lines.append(f"# {title}")
+    lines.append(f"# {t['title']}")
     lines.append("")
     lines.append(f"- {t['kind']}: {kind}")
     lines.append(f"- {t['period']}: {stats['period_from']} 〜 {stats['period_to']}")
-    degraded_line = t["degraded_total"].format(n=stats["degraded"])
-    lines.append(f"- {t['total']}: {stats['total']} {t['items']}（{degraded_line}）")
+    lines.append(f"- {t['total']}: {stats['total']} {t['items']}")
     monthly = " / ".join(
         f"{month}: {count} {t['items']}" for month, count in stats["monthly"].items()
     )
     lines.append(f"- {t['monthly']}: {monthly}")
     lines.append("")
-    degraded_all = stats["degraded_tickets"]
-    if degraded_all:
-        lines.append(f"## {t['priority']}")
-        lines.append("")
-        lines.append(t["priority_note"])
-        lines.append("")
-        for ticket_id in degraded_all:
-            lines.append(f"- {ticket_id}")
-        lines.append("")
     for group in groups:
         n = len(group.records)
         lines.append(f"## {t['category'].format(label=group.label, id=group.category_id, n=n)}")
         lines.append("")
-        degraded_here = [r["ticket"] for r in group.records if r["degraded"]]
         if group.themes is None:
             lines.append(f"### {t['fallback_list']}")
             lines.append("")
             lines.append(LLM_UNAVAILABLE)
             lines.append("")
             for record in group.records:
-                tag = f"（{t['degraded_tag']}）" if record["degraded"] else ""
-                lines.append(f"- [{record['ticket']}]{tag} {record['summary']}")
+                lines.append(f"- [{record['ticket']}] {record['summary']}")
         elif not group.themes:
             lines.append(t["no_themes"])
             if group.unassigned:
@@ -329,8 +328,7 @@ def _render(report_lang: str, kind: str, groups: list[CategoryGroup], stats: dic
                 lines.append(f"### {t['unassigned']}")
                 lines.append("")
                 for record in group.unassigned:
-                    tag = f"（{t['degraded_tag']}）" if record["degraded"] else ""
-                    lines.append(f"- [{record['ticket']}]{tag} {record['summary']}")
+                    lines.append(f"- [{record['ticket']}] {record['summary']}")
         else:
             lines.append(f"### {t['themes']}")
             lines.append("")
@@ -338,16 +336,12 @@ def _render(report_lang: str, kind: str, groups: list[CategoryGroup], stats: dic
                 lines.append(f"- **{theme.title}**（{theme.count} {t['items']}）")
                 lines.append(f"  {theme.description}")
                 lines.append(f"  {t['tickets']}: {', '.join(theme.ticket_ids)}")
-                touched = [i for i in theme.ticket_ids if i in set(degraded_here)]
-                if touched:
-                    lines.append(f"  {t['theme_degraded']}: {', '.join(touched)}")
             if group.unassigned:
                 lines.append("")
                 lines.append(f"### {t['unassigned']}")
                 lines.append("")
                 for record in group.unassigned:
-                    tag = f"（{t['degraded_tag']}）" if record["degraded"] else ""
-                    lines.append(f"- [{record['ticket']}]{tag} {record['summary']}")
+                    lines.append(f"- [{record['ticket']}] {record['summary']}")
         lines.append("")
     return "\n".join(lines).rstrip("\n") + "\n"
 
@@ -365,11 +359,9 @@ def make_client() -> LLMClient:
 
 
 async def _run_async(
-    in_dir: Path, kind: str, lang: str, out_path: Path, client: LLMClient
+    in_dir: Path, lang: str, out_path: Path, client: LLMClient
 ) -> tuple[Path, dict[str, Any]]:
-    records, _bad = load_submissions(in_dir / "submissions.jsonl", kind)
-    if not records:
-        raise ValueError("no valid submissions of the requested kind in submissions.jsonl")
+    records = load_opinions(in_dir)
     system_prompt = _load_prompt(lang)
     try:
         categories = load_categories(lang=lang)
@@ -379,11 +371,8 @@ async def _run_async(
 
     groups = _group(records, lang)
     monthly = Counter(str(r["date"])[:7] for r in records)
-    degraded_tickets = [r["ticket"] for r in records if r["degraded"]]
     stats: dict[str, Any] = {
         "total": len(records),
-        "degraded": len(degraded_tickets),
-        "degraded_tickets": degraded_tickets,
         "period_from": min(str(r["date"]) for r in records),
         "period_to": max(str(r["date"]) for r in records),
         "monthly": dict(sorted(monthly.items())),
@@ -411,10 +400,9 @@ async def _run_async(
                 records=category_records,
                 themes=themes,
                 unassigned=unassigned,
-                degraded_tickets=[r["ticket"] for r in category_records if r["degraded"]],
             )
         )
-    report = _render(lang, kind, rendered, stats)
+    report = _render(lang, "opinion", rendered, stats)
     _write_report(out_path, report)
     per_category = {g.category_id: len(g.records) for g in rendered}
     category_details = [
@@ -430,20 +418,18 @@ async def _run_async(
 
 
 def run_summarize(
-    in_dir: Path, kind: str, lang: str, out_path: Path, *, client: LLMClient | None = None
+    in_dir: Path, lang: str, out_path: Path, *, client: LLMClient | None = None
 ) -> tuple[Path, dict[str, Any]]:
-    """Summarize ``in_dir/submissions.jsonl`` into ``out_path``; never crashes
+    """Summarize the opinions in ``in_dir`` into ``out_path``; never crashes
     on LLM failure (that category falls back to a plain listing)."""
     llm = client if client is not None else make_client()
-    return asyncio.run(_run_async(in_dir, kind, lang, out_path, llm))
+    return asyncio.run(_run_async(in_dir, lang, out_path, llm))
 
 
 def _cmd_summarize(args: argparse.Namespace) -> int:
     in_dir = Path(args.in_dir)
     if not in_dir.is_dir():
         return _fail(f"input folder not found: {in_dir}")
-    if not (in_dir / "submissions.jsonl").is_file():
-        return _fail(f"submissions.jsonl not found in {in_dir} (run `pheni decrypt` first)")
     out_path = Path(args.out) if args.out else in_dir / "summary_report.md"
     if out_path.exists():
         return _fail(f"refusing to overwrite existing file: {out_path}")
@@ -452,27 +438,24 @@ def _cmd_summarize(args: argparse.Namespace) -> int:
     if inside_git_tree(out_path):
         return _fail(
             f"refusing --out inside a git working tree: {out_path}\n"
-            "the report may hold degraded (un-anonymised) summaries; "
-            "keep it outside any repository (use --out)"
+            "the report holds members' opinions; keep it outside any repository (use --out)"
         )
     if not out_path.parent.is_dir():
         return _fail(f"output folder not found: {out_path.parent}")
     try:
-        path, stats = run_summarize(in_dir, args.kind, args.lang, out_path)
+        path, stats = run_summarize(in_dir, args.lang, out_path)
     except (ValueError, OSError) as e:
         return _fail(str(e))
     # stdout: the output path and totals only — never summary text.
     print(f"report: {path}", flush=True)
-    print(f"total: {stats['total']} (degraded: {stats['degraded']})", flush=True)
+    print(f"total: {stats['total']}", flush=True)
     per_category = ", ".join(f"{k}={v}" for k, v in stats["per_category"].items())
     print(f"per category: {per_category}", flush=True)
-    if stats["degraded"]:
-        print("note: degraded submissions are marked in the report; review them first", flush=True)
     return 0
 
 
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    """Add the ``summarize`` subcommand (same structure as ``decrypt``)."""
+    """Add the ``summarize`` subcommand (same structure as ``ticket``)."""
     parser = subparsers.add_parser(
         "summarize",
         help="cluster anonymised summaries into themes with the local LLM (PROJECT_SPEC §7)",
@@ -481,13 +464,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         "--in",
         dest="in_dir",
         required=True,
-        help="folder produced by `pheni decrypt` (reads its submissions.jsonl)",
-    )
-    parser.add_argument(
-        "--kind",
-        choices=("opinion", "feedback"),
-        default="opinion",
-        help="submission kind to summarize (default: opinion)",
+        help="folder with the opinion files (*.json) synced from Google Drive with rclone",
     )
     parser.add_argument(
         "--lang",

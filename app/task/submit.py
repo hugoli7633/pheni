@@ -1,7 +1,7 @@
 """Boundary between the state machine and storage.
 
 :class:`Submission` is the *only* thing that leaves a session: the summary the
-member confirmed, its category, and flags. It has no field for raw text, and
+member confirmed, its category and its language. It has no field for raw text, and
 the engine builds it from nothing but the confirmed summary.
 """
 
@@ -15,7 +15,7 @@ from typing import Protocol
 
 class SubmissionKind(StrEnum):
     OPINION = "opinion"  # goes to the opinion store
-    FEEDBACK = "feedback"  # system feedback: improvement queue, not the opinion store
+    FEEDBACK = "feedback"  # system feedback: public issue, never the opinion store
 
 
 @dataclass(frozen=True)
@@ -23,9 +23,6 @@ class Submission:
     kind: SubmissionKind
     summary: str = field(repr=False)  # anonymised and confirmed by the member
     category: str | None  # category id (None for feedback)
-    # True when the summary came from the static form (written by the member
-    # without LLM anonymisation): the representative should review it first.
-    degraded: bool = False
     # Conversation language the member chose ("ja" / "zh"); the summary is
     # written in it.
     lang: str = "ja"
@@ -33,7 +30,7 @@ class Submission:
 
 class SubmitHook(Protocol):
     async def submit(self, submission: Submission) -> str:
-        """Persist (encrypted) and return a new random ticket id. Raise on failure."""
+        """Persist and return a new random ticket id. Raise on failure."""
         ...
 
 
@@ -45,12 +42,6 @@ class FeedbackSink(Protocol):
     async def enqueue(self, text: str, lang: str) -> None:
         """Queue it for publishing. Raise only if it could not be kept."""
         ...
-
-
-def is_public_feedback(kind: SubmissionKind, degraded: bool) -> bool:
-    """Feedback anonymised by the LLM is published; member-written (degraded)
-    feedback keeps the encrypted path, since nothing anonymised it."""
-    return kind == SubmissionKind.FEEDBACK and not degraded
 
 
 class TicketStatusLookup(Protocol):

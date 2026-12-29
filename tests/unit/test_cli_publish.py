@@ -84,17 +84,18 @@ def test_both_languages_present(data_dir, tmp_path):
     assert "数据的处理方式" in text
 
 
-def test_data_handling_states_the_exceptions_in_both_languages(data_dir, tmp_path):
+def test_data_handling_is_stated_in_both_languages(data_dir, tmp_path):
     out = tmp_path / "report.md"
     assert main(_argv(data_dir, out)) == 0
     text = out.read_text(encoding="utf-8")
     ja, zh = text.split("## データの取り扱いについて")[1].split("## 数据的处理方式")
-    # Published feedback is public and not encrypted; a summary the member
-    # wrote in degraded mode is not anonymised automatically.
-    assert "2026年12月" in ja and "暗号化せずに GitHub の公開 issue" in ja
-    assert "自動の匿名化は行われません" in ja
-    assert "2026 年 12 月" in zh and "不加密，作为 GitHub 的公开 issue" in zh
-    assert "不经过自动匿名化" in zh
+    # Opinions are plaintext on the server; feedback is public; no model, no intake.
+    assert "暗号化せず" in ja and "管理者は、確認済みの要約を読む" in ja
+    assert "不加密" in zh and "管理员可以读到已确认的摘要" in zh
+    assert "2026年12月" in ja and "GitHub の公開 issue" in ja
+    assert "2026 年 12 月" in zh and "GitHub 的公开 issue" in zh
+    assert "受付を一時停止" in ja and "暂停受理" in zh
+    assert "age" not in text and "秘密鍵" not in text and "私钥" not in text
     # The same word for the number as the pages use.
     assert "票号" not in text and "票號" not in text
     assert "受付番号" in ja and "受理编号" in zh

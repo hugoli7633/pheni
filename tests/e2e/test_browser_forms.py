@@ -64,8 +64,8 @@ def _serve(data_dir: Path, **extra: str) -> Iterator[str]:
         "PHENI_DATA_DIR": str(data_dir),
         "PHENI_DEV_FAKE_STORAGE": "1",
         "PHENI_COOKIE_SECURE": "0",
-        # Nothing listens here: the model is "down", so the flow degrades to
-        # the static form after the first message (still a real form post).
+        # Nothing listens here: the model is "down", so the first message comes
+        # back on the "unavailable" page (still a real form post).
         "PHENI_LLM_BASE_URL": "http://127.0.0.1:9/v1",
         "PHENI_LLM_MAX_RETRIES": "0",
         **extra,
@@ -210,7 +210,7 @@ def test_member_can_post_every_form(server, browser, js):  # type: ignore[no-unt
     # wait_for_function would eval a string, which the CSP forbids.
     page.wait_for_selector('main:not([data-view="describe"])', timeout=30_000)
     view = _view(page)
-    assert view in {"answer_question", "static_form", "busy"}, view
+    assert view in {"answer_question", "unavailable", "busy"}, view
     assert page.locator("p.error").count() == 0, page.locator("p.error").inner_text()
 
     # Every POST carried the real origin (as sent on the wire), none refused.
@@ -325,11 +325,34 @@ def test_text_stays_when_the_app_cannot_be_reached(server, open_page):  # type: 
     page.click(button)  # back again: the same text goes through
     page.wait_for_selector('main:not([data-view="describe"])', timeout=30_000)
     assert page.locator("#send-failed").count() == 0
-    # The member's own text is on the degraded form, folded, not in the box.
-    assert _view(page) == "static_form" and page.input_value("#summary") == ""
-    assert not page.locator("details.written li").is_visible()
-    page.click("details.written summary")
-    assert page.inner_text("details.written li") == MESSAGE
+    # The app answered; its model is down, so the text is given back to copy.
+    assert _view(page) == "unavailable" and page.input_value("#draft") == MESSAGE
+    assert page.get_attribute("#draft", "readonly") is not None
+
+
+@pytest.mark.parametrize("js", [True, False], ids=["htmx", "nojs"])
+def test_model_outage_pauses_the_intake_but_not_the_ticket_lookup(server, open_page, js):  # type: ignore[no-untyped-def]
+    page = open_page(server, js, "opinion")
+    for _ in range(3):  # opens the circuit breaker
+        _send(page, MESSAGE, "unavailable")
+        assert page.input_value("#draft") == MESSAGE
+        assert "受付を一時停止しています" in page.inner_text("main")
+        assert "暂停受理" in page.inner_text("main")
+        # Needs JavaScript; app.js shows it just after the swap.
+        sync_api.expect(page.locator("button.copy")).to_be_visible(visible=js)
+        page.goto(server + "/")
+        assert _view(page) == "describe" and MESSAGE not in page.content()
+        time.sleep(3)  # the rate limit between messages
+
+    page = open_page(server, js)
+    assert page.locator("#intake-paused").is_visible()
+    for entry in ("opinion", "feedback"):
+        assert page.locator(f'button[name="entry"][value="{entry}"]').is_disabled()
+    page.click('button[name="entry"][value="status"]')
+    page.wait_for_selector('main[data-view="ask_ticket"]')
+    page.fill("#ticket", "ABCD-EFGH-JKMN")
+    page.click("main form button.primary")
+    page.wait_for_selector('main[data-view="status_result"]')
 
 
 def test_the_apps_own_busy_page_is_still_shown(server, open_page):  # type: ignore[no-untyped-def]

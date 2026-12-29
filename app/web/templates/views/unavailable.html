@@ -1,0 +1,18 @@
+{# Intake is paused (the model cannot be used), or this conversation has used up
+   its budget (reply.session_limit). In every language at once. What the member
+   just sent was not accepted: it is given back below, in this response only. #}
+{% set limit = reply and reply.session_limit %}
+{% set live = reply and not reply.ended and reply.state != "START" %}
+{% for lt in all_t %}
+<section class="bilingual" lang="{{ lt.html_lang }}">
+  {% set heading = lt.paused.limit_heading if limit else lt.paused.heading %}
+  {% if loop.first %}<h1 data-autofocus tabindex="-1">{{ heading }}</h1>{% else %}<h2>{{ heading }}</h2>{% endif %}
+  {% if not limit %}<p>{{ lt.paused.body }}</p>{% endif %}
+  {% if live and reply.state == "CONFIRM" %}<p>{{ lt.paused.can_submit }}</p>
+  {% elif limit %}<p>{{ lt.paused.limit_body }}</p>
+  {% elif live %}<p>{{ lt.paused.not_sent }}</p>{% endif %}
+</section>
+{% endfor %}
+{% include "_unsent.html" %}
+<p><a class="button" href="/">{{ t.paused.back if live else t.common.back_home }}</a></p>
+{% if live %}{% include "_abandon.html" %}{% endif %}

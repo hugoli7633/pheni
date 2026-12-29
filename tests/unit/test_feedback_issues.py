@@ -268,7 +268,9 @@ def test_publishes_queue_and_removes_items(tmp_path, logs):
     assert len(q) == 0
     titles = [c[0] for c in client.created]
     assert titles == ["member feedback: 2026-12-16"] * 2
-    assert "一つ目 pvsum-1" in client.created[0][1] and "Language: zh" in client.created[1][1]
+    # Same day, so in either order: the file time is a date only.
+    ja, zh = sorted((c[1] for c in client.created), key=lambda body: "Language: zh" in body)
+    assert "一つ目 pvsum-1" in ja and "Language: zh" in zh and "二つ目 pvsum-2" in zh
     out = logs.getvalue()
     assert "event=feedback_issue.published" in out and "pvsum" not in out
     for line in out.splitlines():

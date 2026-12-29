@@ -1,6 +1,6 @@
 """Confirm screen with the pregnancy / maternity choice (web layer).
 
-Plain form posts (no JavaScript) and HTMX partials, real age storage.
+Plain form posts (no JavaScript) and HTMX partials, real storage.
 """
 
 # Fixtures are imported from test_web_flow and used as test arguments.
@@ -16,10 +16,9 @@ from tests.unit.test_web_flow import (  # noqa: F401 - fixtures
     FakeLLM,
     assert_clean_logs,
     browser_factory,
-    decrypt,
-    identity,
     logs,
     outbox_files,
+    saved,
     start,
 )
 
@@ -55,7 +54,7 @@ def radios(html: str) -> dict[str, bool]:
     return {v: bool(c) for v, c in RADIO_RE.findall(html)}
 
 
-def test_choice_is_shown_with_generalised_default(browser_factory, identity):
+def test_choice_is_shown_with_generalised_default(browser_factory):
     b = browser_factory(preg_llm())
     r = to_confirm(b)
     assert radios(r.text) == {"general": True, "maternity": False}
@@ -72,40 +71,40 @@ def test_choice_is_shown_with_generalised_default(browser_factory, identity):
     assert "script-src 'self'" in r.headers["content-security-policy"]
 
 
-def test_plain_post_default_saves_generalised(browser_factory, identity, tmp_path, logs):
+def test_plain_post_default_saves_generalised(browser_factory, tmp_path, logs):
     b = browser_factory(preg_llm())
     to_confirm(b)
     r = b.post("/confirm", {"action": "confirm", "variant": "general"})
     assert 'data-view="ticket_issued"' in r.text
     (f,) = outbox_files(tmp_path)
-    payload = decrypt(f, identity)
+    payload = saved(f)
     assert payload["summary"] == GEN
-    assert MAT.encode() not in f.read_bytes()
+    assert MAT.encode() not in f.read_bytes()  # the text not chosen is not saved
     assert_clean_logs(logs.getvalue(), GEN, MAT, "妊")
 
 
-def test_plain_post_without_variant_field_saves_generalised(browser_factory, identity, tmp_path):
+def test_plain_post_without_variant_field_saves_generalised(browser_factory, tmp_path):
     b = browser_factory(preg_llm())
     to_confirm(b)
     b.post("/confirm", {"action": "confirm"})
-    assert decrypt(outbox_files(tmp_path)[0], identity)["summary"] == GEN
+    assert saved(outbox_files(tmp_path)[0])["summary"] == GEN
 
 
-def test_plain_post_keep_saves_only_the_variant(browser_factory, identity, tmp_path, logs):
+def test_plain_post_keep_saves_only_the_variant(browser_factory, tmp_path, logs):
     b = browser_factory(preg_llm())
     to_confirm(b)
     r = b.post("/confirm", {"action": "confirm", "variant": "maternity"})
     assert 'data-view="ticket_issued"' in r.text
     files = outbox_files(tmp_path)
     assert len(files) == 1
-    payload = decrypt(files[0], identity)
+    payload = saved(files[0])
     assert payload["summary"] == MAT
     assert GEN not in str(payload)
     assert len(b.c.app.state.sessions) == 0
     assert_clean_logs(logs.getvalue(), GEN, MAT, "妊", "maternity")
 
 
-def test_htmx_partial_keeps_the_choice(browser_factory, identity, tmp_path):
+def test_htmx_partial_keeps_the_choice(browser_factory, tmp_path):
     b = browser_factory(preg_llm())
     b.get("/")
     b.post("/start", {"entry": "opinion"})
@@ -116,10 +115,10 @@ def test_htmx_partial_keeps_the_choice(browser_factory, identity, tmp_path):
         "/confirm", {"action": "confirm", "variant": "maternity"}, headers={"HX-Request": "true"}
     )
     assert 'data-view="ticket_issued"' in r.text
-    assert decrypt(outbox_files(tmp_path)[0], identity)["summary"] == MAT
+    assert saved(outbox_files(tmp_path)[0])["summary"] == MAT
 
 
-def test_bogus_variant_is_rejected(browser_factory, identity, tmp_path):
+def test_bogus_variant_is_rejected(browser_factory, tmp_path):
     b = browser_factory(preg_llm())
     to_confirm(b)
     r = b.post("/confirm", {"action": "confirm", "variant": "both"})
@@ -127,7 +126,7 @@ def test_bogus_variant_is_rejected(browser_factory, identity, tmp_path):
     assert outbox_files(tmp_path) == []
 
 
-def test_choice_needs_csrf(browser_factory, identity, tmp_path):
+def test_choice_needs_csrf(browser_factory, tmp_path):
     b = browser_factory(preg_llm())
     to_confirm(b)
     r = b.post("/confirm", {"action": "confirm", "variant": "maternity", "csrf": "forged"})
@@ -135,7 +134,7 @@ def test_choice_needs_csrf(browser_factory, identity, tmp_path):
     assert outbox_files(tmp_path) == []
 
 
-def test_no_choice_without_variant(browser_factory, identity, tmp_path):
+def test_no_choice_without_variant(browser_factory, tmp_path):
     b = browser_factory(preg_llm({"summary": GEN}))
     r = to_confirm(b)
     assert radios(r.text) == {}
@@ -146,10 +145,10 @@ def test_no_choice_without_variant(browser_factory, identity, tmp_path):
     assert "表示されていた内容が古くなっていました" in r.text
     assert outbox_files(tmp_path) == []
     b.post("/confirm", {"action": "confirm"})
-    assert decrypt(outbox_files(tmp_path)[0], identity)["summary"] == GEN
+    assert saved(outbox_files(tmp_path)[0])["summary"] == GEN
 
 
-def test_revise_recomputes_both(browser_factory, identity, tmp_path):
+def test_revise_recomputes_both(browser_factory, tmp_path):
     b = browser_factory(
         preg_llm(
             {"summary": GEN, "maternity_summary": MAT},
@@ -162,16 +161,16 @@ def test_revise_recomputes_both(browser_factory, identity, tmp_path):
     assert radios(r.text) == {"general": True, "maternity": False}
     assert "あと 2 回修正できます" in r.text
     b.post("/confirm", {"action": "confirm", "variant": "maternity"})
-    assert decrypt(outbox_files(tmp_path)[0], identity)["summary"] == MAT2
+    assert saved(outbox_files(tmp_path)[0])["summary"] == MAT2
 
 
 @pytest.mark.parametrize("keep", [False, True])
-def test_chinese_confirm_screen(browser_factory, identity, tmp_path, keep):
+def test_chinese_confirm_screen(browser_factory, tmp_path, keep):
     b = browser_factory(preg_llm({"summary": ZH_GEN, "maternity_summary": ZH_MAT}))
     r = to_confirm(b, ZH_RAW, lang="zh")
     assert "改成一般说法" in r.text and "保留怀孕、生育的内容" in r.text
     assert "母性保护" in r.text and "只会提交你选中的那一份" in r.text
     b.post("/confirm", {"action": "confirm", "variant": "maternity" if keep else "general"})
-    payload = decrypt(outbox_files(tmp_path)[0], identity)
+    payload = saved(outbox_files(tmp_path)[0])
     assert payload["summary"] == (ZH_MAT if keep else ZH_GEN)
     assert payload["lang"] == "zh"

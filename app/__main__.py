@@ -22,9 +22,6 @@ from app.web.main import create_app
 def main() -> None:
     configure_logging()
     try:
-        # Fails fast without a valid PHENI_AGE_RECIPIENTS (unless
-        # PHENI_DEV_FAKE_STORAGE=1): never start in a state that cannot
-        # encrypt what members submit.
         settings = load_settings()
         # The Guard harness (PROJECT_SPEC.md section 3): limits from
         # config/limits.yaml + PHENI_LIMIT_*, switches from control.json, the

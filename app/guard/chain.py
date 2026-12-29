@@ -2,7 +2,8 @@
 
 Each request passes the layers in this order; the first rejection wins::
 
-    0. ControlLayer          global switches (maintenance / read-only / pause)
+    0. ControlLayer          global switches (maintenance / read-only / pause);
+                             circuit breaker open: no new opinion / feedback
     1. AccessCodeLayer       shared member code (app.guard.access_code); only
                              when a code source is configured
     2. IpSessionQuotaLayer   new opinion / feedback sessions per client-address
@@ -10,14 +11,14 @@ Each request passes the layers in this order; the first rejection wins::
                              client-address resolver is configured
     3. SessionRateLayer      token bucket: 1 message / 3 s per session
     4. InputLayer            length, line count, binary / control characters
-    5. BudgetLayer           counts turns (exhaustion degrades, never rejects)
+    5. BudgetLayer           counts turns (never rejects)
     6. OffTopicLayer         rule-based redirect; N strikes end the session
     7. ConcurrencyLayer      reserve an LLM slot; queue full -> busy page
 
 The circuit breaker and the budget's token / duration limits are enforced
 where the LLM is actually called (:class:`app.guard.llm.GuardedLLM`), so a
-tripped breaker or a spent budget degrades the session to the static form
-instead of rejecting the member.
+conversation under way gets its text back from the task engine instead of a
+rejection here.
 
 To add a layer, implement :class:`Layer` and insert it into
 :func:`default_layers` at its slot; nothing else changes. A layer gets a
@@ -74,10 +75,10 @@ from app.web.security import SESSION_COOKIE
 logger = logging.getLogger("app.guard")
 
 # Actions that belong to an existing session.
-_SESSION_ACTIONS = frozenset({"message", "static_form", "confirm", "ticket", "abandon"})
+_SESSION_ACTIONS = frozenset({"message", "confirm", "ticket", "abandon"})
 # Free-text fields checked by the input layer, and those limited to
-# max_message_chars (the static-form summary has the engine's own limit).
-_TEXT_FIELDS = ("text", "note", "summary", "ticket")
+# max_message_chars.
+_TEXT_FIELDS = ("text", "note", "ticket")
 _MESSAGE_FIELDS = ("text", "note")
 
 
@@ -151,9 +152,15 @@ def reject(code: str, status: int = 429, **kw: Any) -> GuardDecision:
 
 class ControlLayer:
     """Maintenance: everything but abandon. Read-only: only ticket lookups.
-    Pause: no new opinion / feedback sessions (status lookups still work)."""
+    Pause: no new opinion / feedback sessions (status lookups still work).
+
+    The same while the circuit breaker is open: nothing can be anonymised then,
+    so nothing new is accepted."""
 
     name = "control"
+
+    def __init__(self, breaker: CircuitBreaker) -> None:
+        self.breaker = breaker
 
     async def check(self, ctx: GuardContext) -> GuardDecision | None:
         flags, action = ctx.flags, ctx.action
@@ -174,6 +181,8 @@ class ControlLayer:
                 return reject("GUARD_PAUSED", 503)
             if action in ("view", "lang", "access"):
                 ctx.notice_code = "GUARD_PAUSED"
+        if new_session and self.breaker.refusing:
+            return reject("GUARD_LLM_UNAVAILABLE", 503, view="unavailable")
         return None
 
 
@@ -229,7 +238,7 @@ class InputLayer:
 
 
 class BudgetLayer:
-    """Counts member turns. The LLM wrapper enforces the budget (degrade)."""
+    """Counts member turns. The LLM wrapper enforces the budget."""
 
     name = "budget"
 
@@ -289,7 +298,7 @@ class ConcurrencyLayer:
         if not ctx.uses_llm or ctx.state is None:
             return None
         if self.breaker.state == BreakerState.OPEN:
-            return None  # no LLM call will happen: static form, no slot needed
+            return None  # the call will be refused at once, no slot needed
         ticket = self.gate.reserve()
         if ticket is None:
             return reject("GUARD_BUSY", 503, view="busy", keep_draft=True)
@@ -331,7 +340,7 @@ class GuardLease:
 
 def default_layers(chain: GuardChain) -> list[Layer]:
     lim = chain.limits
-    layers: list[Layer] = [ControlLayer()]
+    layers: list[Layer] = [ControlLayer(chain.breaker)]
     if chain.access is not None:
         # SLOT 1 — access code.
         layers.append(
@@ -388,6 +397,7 @@ class GuardChain:
         c = self.limits.concurrency
         self.gate = LLMGate(c.llm_parallel, c.queue_size, c.queue_wait_seconds)
         self.breaker = CircuitBreaker(self.limits.circuit_breaker, clock=clock)
+        self._llm: GuardedLLM | None = None
         self._sessions: dict[str, GuardSessionState] = {}
         self._is_live: Callable[[str], bool] | None = None
         self._flow_of: Callable[[str], str | None] | None = None
@@ -401,7 +411,18 @@ class GuardChain:
     # -- GuardHarness extras
 
     def wrap_llm(self, llm: Any) -> GuardedLLM:
-        return GuardedLLM(llm, self.breaker, clock=self.clock)
+        self._llm = GuardedLLM(llm, self.breaker, clock=self.clock)
+        return self._llm
+
+    def llm_paused(self) -> bool:
+        """The circuit breaker keeps new conversations out right now."""
+        return self.breaker.refusing
+
+    async def recover_llm(self) -> None:
+        """Regularly called by the web app: lets an open breaker close again
+        once the model is back, also when nobody is using the service."""
+        if self._llm is not None:
+            await self.breaker.recover(getattr(self._llm.inner, "health", None))
 
     def bind_sessions(
         self,
@@ -536,7 +557,7 @@ def build_access(settings: Any, limits: GuardLimits) -> AccessCodeSource | None:
     """The access-code source, or None (layer disabled).
 
     Production refuses to start without a valid access_code.json
-    (:class:`AccessCodeConfigError`), like a missing PHENI_AGE_RECIPIENTS.
+    (:class:`AccessCodeConfigError`).
     Dev mode (PHENI_DEV_FAKE_STORAGE=1) without one disables the layer and
     logs ``guard.access_code_disabled``."""
     storage = getattr(settings, "storage", None)

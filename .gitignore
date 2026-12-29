@@ -16,13 +16,13 @@ build/
 *.age-key
 age-identity*.txt
 
-# Runtime data (ciphertext queue, ticket index) lives outside the repo.
+# Runtime data (confirmed opinions, ticket index) lives outside the repo.
 data/
 *.sqlite
 *.sqlite3
 *.db
 
-# Representative's plaintext work folders (pheni decrypt / feedback brief).
+# Representative's work folders (synced opinions, reports).
 # They belong outside the repo; these entries are a second line of defence.
 decrypted/
 inbox/

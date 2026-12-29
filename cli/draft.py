@@ -20,7 +20,7 @@ no network call) when it
 
 A raw ``summary_report.md`` always lists ticket ids, so run
 ``pheni draft --prepare`` first: it writes a local ``*.share.md`` copy without
-ticket ids, degraded / unassigned / fallback sections (no network), which the
+ticket ids, unassigned / fallback sections (no network), which the
 representative reviews and then passes to ``pheni draft``.
 
 The API key comes only from ``ANTHROPIC_API_KEY``. It is never accepted on the
@@ -48,8 +48,7 @@ from typing import Any
 import httpx
 
 from app.storage.submit_hook import normalize_ticket_id
-from cli.decrypt import inside_git_tree
-from cli.summarize import LLM_UNAVAILABLE, TEXT
+from cli.summarize import LLM_UNAVAILABLE, TEXT, inside_git_tree
 
 # Messages API (https://platform.claude.com/docs/en/api/messages).
 API_URL = "https://api.anthropic.com/v1/messages"
@@ -165,17 +164,15 @@ def describe_findings(findings: list[Finding]) -> str:
 # --- prepare (local only) --------------------------------------------------
 
 
-def _drop_headings() -> tuple[set[str], set[str]]:
-    """(## headings, ### headings) whose whole section ``--prepare`` removes."""
-    h2 = {f"## {t['priority']}" for t in TEXT.values()}
-    h3 = {f"### {t[key]}" for t in TEXT.values() for key in ("unassigned", "fallback_list")}
-    return h2, h3
+def _drop_headings() -> set[str]:
+    """### headings whose whole section ``--prepare`` removes."""
+    return {f"### {t[key]}" for t in TEXT.values() for key in ("unassigned", "fallback_list")}
 
 
 def prepare_share_text(report: str) -> str:
     """A copy of ``report`` without ticket ids and without the sections that
-    list individual (possibly un-anonymised) summaries. Local only."""
-    h2_drop, h3_drop = _drop_headings()
+    list individual summaries. Local only."""
+    drop = _drop_headings()
     out: list[str] = []
     skipping: int = 0  # heading level being skipped (0 = not skipping)
     for line in report.splitlines():
@@ -185,7 +182,7 @@ def prepare_share_text(report: str) -> str:
         if skipping:
             continue
         stripped = line.rstrip()
-        if (level == 2 and stripped in h2_drop) or (level == 3 and stripped in h3_drop):
+        if level == 3 and stripped in drop:
             skipping = level
             continue
         if LLM_UNAVAILABLE in line or _has_ticket_id(line):

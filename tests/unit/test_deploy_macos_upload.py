@@ -1,5 +1,5 @@
 """Tests for the com.pheni.upload LaunchAgent and deploy/macos/run-upload.sh
-(PROJECT_SPEC §2 / §6: encrypted outbox -> rclone -> representative's Google
+(PROJECT_SPEC §2 / §6: confirmed opinions -> rclone -> representative's Google
 Drive, failed uploads stay in the local outbox and are retried).
 
 A fake `rclone` on PATH records its argv; the network is never touched and
@@ -171,7 +171,7 @@ def test_install_and_uninstall_cover_the_upload_job() -> None:
 # --- run-upload.sh -------------------------------------------------------------
 
 
-def test_upload_runs_rclone_move_of_age_files_only(tmp_path: Path, fake_rclone: Path) -> None:
+def test_upload_runs_rclone_move_of_json_files_only(tmp_path: Path, fake_rclone: Path) -> None:
     home = tmp_path / "home"
     home.mkdir()
     data = tmp_path / "data"
@@ -183,7 +183,7 @@ def test_upload_runs_rclone_move_of_age_files_only(tmp_path: Path, fake_rclone: 
     args = _rclone_args(result.stdout)
     assert args[:3] == ["move", str(data / "outbox"), "gdrive:pheni-outbox"]
     pairs = dict(zip(args, args[1:], strict=False))
-    assert pairs["--include"] == "*.age"
+    assert pairs["--include"] == "*.json"
     assert pairs["--min-age"] == "24h"  # completed days only
     assert pairs["--stats"] == "0"
     assert pairs["--retries"] == "3"
@@ -250,7 +250,6 @@ def test_upload_refuses_group_world_readable_env_file(
     ("body", "message"),
     [
         ("PHENI_LLM_API_KEY=x\n", "PHENI_DATA_DIR is empty"),
-        ("PHENI_DATA_DIR={data}\nPHENI_JUNK=Age-Secret-Key-1qqqq\n", "AGE-SECRET-KEY"),
     ],
 )
 def test_upload_refuses_bad_env(tmp_path: Path, fake_rclone: Path, body: str, message: str) -> None:
@@ -293,7 +292,9 @@ def _fail_first(bin_dir: Path, times: int) -> None:
         "#!/bin/sh\n"
         f"echo x >>'{count}'\n"
         "echo FAKE-RCLONE\n"
-        f"[ \"$(wc -l <'{count}')\" -gt {times} ]\n",
+        f"[ \"$(wc -l <'{count}')\" -gt {times} ] && exit 0\n"
+        "echo 'ERROR : 0a1b.json: Failed to copy: 04:00:07' >&2\n"
+        "exit 5\n",
         encoding="utf-8",
     )
 
@@ -310,6 +311,9 @@ def test_failed_upload_is_retried_a_few_times(
     assert result.returncode == code
     assert result.stdout.count("FAKE-RCLONE") == calls
     assert ("stay in the outbox" in result.stderr) == (code == 1)
+    # upload.log is this stderr: rclone's lines name files, so only the code.
+    assert "0a1b" not in result.stderr and "04:00:07" not in result.stderr
+    assert ("exit code 5" in result.stderr) == (code == 1)
 
 
 def test_now_uploads_everything_once(tmp_path: Path, fake_rclone: Path) -> None:
@@ -319,12 +323,13 @@ def test_now_uploads_everything_once(tmp_path: Path, fake_rclone: Path) -> None:
     args = _rclone_args(result.stdout)
     assert args[:3] == ["move", str(outbox), "gdrive:pheni-outbox"]
     assert "--min-age" not in args
-    assert dict(zip(args, args[1:], strict=False))["--include"] == "*.age"
+    assert dict(zip(args, args[1:], strict=False))["--include"] == "*.json"
 
     _fail_first(fake_rclone, 99)
     result = _run_upload(home, fake_rclone, "--now")
     assert result.returncode != 0
     assert result.stdout.count("FAKE-RCLONE") == 1
+    assert "0a1b.json" in result.stderr  # by hand, on a terminal: the reason
 
 
 def test_unknown_argument_is_refused(tmp_path: Path, fake_rclone: Path) -> None:
@@ -340,10 +345,10 @@ def test_files_already_queued_get_midnight_jst_of_their_date(
 ) -> None:
     home, outbox = _ready(tmp_path)
     cases = {
-        "a.age": (datetime(2026, 12, 13, 0, 0, tzinfo=JST), 13),  # already set
-        "b.age": (datetime(2026, 12, 13, 8, 59, 7, tzinfo=JST), 13),
-        "c.age": (datetime(2026, 12, 13, 23, 59, 59, tzinfo=JST), 13),
-        "d.age": (datetime(2026, 12, 14, 0, 0, 1, tzinfo=JST), 14),
+        "a.json": (datetime(2026, 12, 13, 0, 0, tzinfo=JST), 13),  # already set
+        "b.json": (datetime(2026, 12, 13, 8, 59, 7, tzinfo=JST), 13),
+        "c.json": (datetime(2026, 12, 13, 23, 59, 59, tzinfo=JST), 13),
+        "d.json": (datetime(2026, 12, 14, 0, 0, 1, tzinfo=JST), 14),
     }
     for name, (when, _) in cases.items():
         (outbox / name).write_bytes(b"x")
@@ -353,6 +358,20 @@ def test_files_already_queued_get_midnight_jst_of_their_date(
     for name, (_, day) in cases.items():
         assert (outbox / name).stat().st_mtime == datetime(2026, 12, day, tzinfo=JST).timestamp()
     assert sorted(p.name for p in outbox.iterdir()) == sorted(cases)
+
+
+def test_an_opinion_is_uploaded_at_0400_on_the_day_after(tmp_path: Path) -> None:
+    """The documented timing, from the real file time and the 04:00 / 24 h of
+    the job: whatever the time of day of the submission."""
+    from app.storage.queue import Outbox
+    from tests.unit.test_storage_queue import DATA
+
+    day = datetime(2026, 12, 13, tzinfo=JST)
+    path = Outbox(tmp_path / "outbox").put(DATA, day=day.date())
+    mtime = path.stat().st_mtime
+    runs = [day + timedelta(days=n, hours=4) for n in range(3)]
+    old_enough = [run.timestamp() - mtime >= 24 * 3600 for run in runs]
+    assert old_enough == [False, True, True]
 
 
 @pytest.mark.skipif(shutil.which("rclone") is None, reason="rclone binary not on PATH")
@@ -366,9 +385,9 @@ def test_real_rclone_takes_completed_days_then_the_rest_with_now(tmp_path: Path)
     )
     today = datetime.now(JST).replace(hour=0, minute=0, second=0, microsecond=0)
     for name, when in {
-        "today.age": today,
-        "yesterday.age": today - timedelta(days=1),
-        "queued-before.age": today - timedelta(hours=1),
+        "today.json": today,
+        "yesterday.json": today - timedelta(days=1),
+        "queued-before.json": today - timedelta(hours=1),
     }.items():
         (outbox / name).write_bytes(b"x")
         os.utime(outbox / name, (when.timestamp(), when.timestamp()))
@@ -388,9 +407,9 @@ def test_real_rclone_takes_completed_days_then_the_rest_with_now(tmp_path: Path)
         assert result.returncode == 0, result.stderr
 
     run()
-    assert sorted(p.name for p in remote.iterdir()) == ["queued-before.age", "yesterday.age"]
-    assert sorted(p.name for p in outbox.iterdir()) == ["partial.tmp", "today.age"]
+    assert sorted(p.name for p in remote.iterdir()) == ["queued-before.json", "yesterday.json"]
+    assert sorted(p.name for p in outbox.iterdir()) == ["partial.tmp", "today.json"]
     run("--now")
-    assert (remote / "today.age").exists()
+    assert (remote / "today.json").exists()
     assert [p.name for p in outbox.iterdir()] == ["partial.tmp"]
-    assert (remote / "today.age").stat().st_mtime == today.timestamp()
+    assert (remote / "today.json").stat().st_mtime == today.timestamp()

@@ -1,8 +1,8 @@
 #!/bin/sh
 # run-upload.sh — wrapper for the com.pheni.upload LaunchAgent (PROJECT_SPEC
-# §2 "加密摘要（age）→ rclone → 代表个人 Google Drive", §6).
+# §2 "已确认的脱敏摘要 → rclone → 代表个人 Google Drive", §6).
 #
-# Moves the encrypted outbox ($PHENI_DATA_DIR/outbox/*.age) to the
+# Moves the confirmed opinions ($PHENI_DATA_DIR/outbox/*.json) to the
 # representative's Google Drive with rclone. The app process itself never
 # talks to the network for this; launchd runs this script once a day at 04:00.
 #
@@ -16,10 +16,11 @@
 # time here first.
 #
 # `rclone move` deletes a local file only after the upload is verified, so a
-# failed run leaves the ciphertext in the outbox: the outbox directory IS the
+# failed run leaves the files in the outbox: the outbox directory IS the
 # retry queue. The daily run tries up to 6 times, 10 minutes apart; whatever
 # is left waits for the next day's run. Files still being written are never
-# picked up (the app writes a .tmp and renames it; only '*.age' matches).
+# picked up (the app writes a .tmp and renames it; only '*.json' matches). A
+# .tmp left by a crash is deleted by the app when it starts.
 #
 # Settings: PHENI_DATA_DIR (env file, required), PHENI_RCLONE_REMOTE (env file,
 # default gdrive:pheni-outbox), PHENI_RCLONE (rclone binary, set by the
@@ -27,8 +28,9 @@
 # ~/.config/rclone/rclone.conf (mode 0600).
 #
 # Privacy: nothing below prints an env value, a token or a file name; only
-# fixed messages and the env-file path. rclone runs with -q, so it prints only
-# errors. Only ciphertext ever leaves the machine.
+# fixed messages and the env-file path. rclone's own error lines name the file
+# (and the second), so the daily run drops them and logs only its exit code;
+# `--now`, by hand on a terminal, shows them.
 set -u
 umask 077
 
@@ -60,10 +62,6 @@ if [ $((PERM_DEC & 0077)) -ne 0 ]; then
 	die "$ENV_FILE is group/world readable (mode $PERMS); run: chmod 600 '$ENV_FILE'"
 fi
 
-if grep -qi 'AGE-SECRET-KEY' "$ENV_FILE"; then
-	die "$ENV_FILE contains an AGE-SECRET-KEY (any case); the server must hold only age PUBLIC keys"
-fi
-
 # Sourced WITHOUT exporting: rclone gets no app setting (LLM endpoint, API
 # key, ...) in its environment, only the arguments below.
 PHENI_DATA_DIR=
@@ -81,7 +79,7 @@ OUTBOX="$PHENI_DATA_DIR/outbox"
 # File times are 00:00 JST of their date (POSIX TZ string: no tzdata needed).
 # `touch -c` never creates a file another run has just moved away.
 export TZ=JST-9
-for f in "$OUTBOX"/*.age; do
+for f in "$OUTBOX"/*.json; do
 	[ -f "$f" ] || continue
 	day=$(date -r "$f" +%Y%m%d 2>/dev/null) && touch -c -t "${day}0000" "$f" 2>/dev/null ||
 		[ ! -f "$f" ] || die "cannot set the time of a file in the outbox"
@@ -90,14 +88,16 @@ done
 # By hand: one attempt, so a failure is visible at once.
 if [ "$NOW" -eq 1 ]; then
 	exec "$RCLONE" move "$OUTBOX" "$REMOTE" \
-		--include '*.age' -q --stats 0 --retries 3
+		--include '*.json' -q --stats 0 --retries 3
 fi
 
 attempt=1
 while :; do
 	"$RCLONE" move "$OUTBOX" "$REMOTE" \
-		--include '*.age' --min-age 24h -q --stats 0 --retries 3 && exit 0
-	[ "$attempt" -lt 6 ] || die "upload failed; the files stay in the outbox for the next run"
+		--include '*.json' --min-age 24h -q --stats 0 --retries 3 2>/dev/null && exit 0
+	code=$?
+	[ "$attempt" -lt 6 ] ||
+		die "upload failed (rclone exit code $code); the files stay in the outbox for the next run; run-upload.sh --now shows why"
 	attempt=$((attempt + 1))
 	sleep "${PHENI_UPLOAD_RETRY_WAIT_S:-600}"
 done

@@ -48,7 +48,6 @@ PHENI_LLM_BASE_URL=http://127.0.0.1:11434/v1
 PHENI_LLM_API_KEY=super-secret-value-12345
 PHENI_DATA_DIR=PLACEHOLDER_DATA_DIR
 """
-RECIPIENTS_LINE = "PHENI_AGE_RECIPIENTS=age1RepresentativePublicKeyNotAnEchoValue"
 
 
 def _make_fake_bin(tmp_path: Path) -> Path:
@@ -229,34 +228,20 @@ def test_wrapper_refuses_group_world_readable_env_file(tmp_path: Path) -> None:
     assert "chmod 600" in result.stderr
 
 
-def test_wrapper_refuses_lowercase_age_secret_key(tmp_path: Path) -> None:
+@pytest.mark.parametrize("script", [RUN_APP, RUN_CADDY], ids=["app", "caddy"])
+@pytest.mark.parametrize("leftover", ["", "PHENI_AGE_RECIPIENTS=\n", "PHENI_AGE_RECIPIENTS=x\n"])
+def test_wrappers_start_with_or_without_the_old_key_setting(
+    tmp_path: Path, script: Path, leftover: str
+) -> None:
+    """Env files of versions before 0.1.14 still have PHENI_AGE_RECIPIENTS."""
     home = tmp_path / "home"
     home.mkdir()
     bin_dir = _make_fake_bin(tmp_path)
-    # Lower case on purpose: the guard must be case-insensitive.
-    _write_env_file(
-        home,
-        VALID_ENV.replace("PLACEHOLDER_DATA_DIR", str(tmp_path / "data"))
-        + "\nPHENI_JUNK=age-secret-key-1qqqqqqqqqqqqqqqqqqq\n",
-    )
-
-    result = _run_wrapper(RUN_APP, home, bin_dir)
-    assert result.returncode == 1
-    assert "AGE-SECRET-KEY" in result.stderr
-
-
-def test_wrapper_refuses_empty_age_recipients(tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    home.mkdir()
-    bin_dir = _make_fake_bin(tmp_path)
-    _write_env_file(
-        home,
-        VALID_ENV.replace(RECIPIENTS_LINE, "PHENI_AGE_RECIPIENTS="),
-    )
-
-    result = _run_wrapper(RUN_APP, home, bin_dir)
-    assert result.returncode == 1
-    assert "PHENI_AGE_RECIPIENTS" in result.stderr
+    body = "".join(x for x in VALID_ENV.splitlines(True) if "AGE_RECIPIENTS" not in x)
+    _write_env_file(home, body.replace("PLACEHOLDER_DATA_DIR", str(tmp_path / "data")) + leftover)
+    result = _run_wrapper(script, home, bin_dir)
+    assert result.returncode == 0, result.stderr
+    assert "FAKE-" in result.stdout
 
 
 def test_wrapper_does_not_echo_env_values(tmp_path: Path) -> None:
@@ -405,7 +390,6 @@ def test_llm_wrapper_execs_llama_server_with_eval_flags(tmp_path: Path, model_fi
     home = tmp_path / "home"
     home.mkdir()
     fake = _make_fake_llama(tmp_path)
-    # No PHENI_AGE_RECIPIENTS: the model must start without the public key.
     result = _run_llm(home, fake, _llm_env(model_file))
     assert result.returncode == 0, result.stderr
     line = next(x for x in result.stdout.splitlines() if x.startswith("FAKE-LLAMA"))
@@ -478,7 +462,6 @@ def test_llm_wrapper_warns_on_base_url_mismatch(tmp_path: Path, model_file: Path
         ("PHENI_LLM_MODEL_PATH={model}\nPHENI_LLM_PORT=80a\n", "not a number"),
         ("PHENI_LLM_MODEL_PATH={model}\nPHENI_LLM_PORT=80\n", "between 1024 and 65535"),
         ("PHENI_LLM_MODEL_PATH={model}\nPHENI_LLM_MODEL='a b'\n", "may contain only"),
-        ("PHENI_LLM_MODEL_PATH={model}\nPHENI_JUNK=Age-Secret-Key-1qqqq\n", "AGE-SECRET-KEY"),
     ],
 )
 def test_llm_wrapper_refuses_bad_config(

@@ -22,9 +22,8 @@ die() {
 
 [ -f "$ENV_FILE" ] || die "env file not found: $ENV_FILE (copy deploy/macos/README.md's example, chmod 600 it)"
 
-# The env file may hold the age recipients and the LLM endpoint, but never a
-# private key; refuse anything group/world readable so a stray chmod cannot
-# leak it to other local users.
+# The env file may hold tokens; refuse anything group/world readable so a
+# stray chmod cannot leak it to other local users.
 PERMS=$(stat -f '%Lp' "$ENV_FILE" 2>/dev/null) ||
 	PERMS=$(stat -c '%a' "$ENV_FILE" 2>/dev/null) ||
 	die "cannot stat $ENV_FILE"
@@ -33,20 +32,10 @@ if [ $((PERM_DEC & 0077)) -ne 0 ]; then
 	die "$ENV_FILE is group/world readable (mode $PERMS); run: chmod 600 '$ENV_FILE'"
 fi
 
-# A private key anywhere in the file (any letter case) means the server would
-# hold data it can decrypt by itself — against constraint 4.
-if grep -qi 'AGE-SECRET-KEY' "$ENV_FILE"; then
-	die "$ENV_FILE contains an AGE-SECRET-KEY (any case); the server must hold only age PUBLIC keys"
-fi
-
 set -a
 # shellcheck disable=SC1090
 . "$ENV_FILE"
 set +a
-
-if [ -z "${PHENI_AGE_RECIPIENTS:-}" ]; then
-	die "PHENI_AGE_RECIPIENTS is empty in $ENV_FILE; set the representative's age PUBLIC key(s) (age1...)"
-fi
 
 cd "$REPO_DIR" || die "cannot cd to $REPO_DIR"
 exec "$UV" run python -m app

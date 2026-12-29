@@ -12,10 +12,15 @@ only fills a schema inside a state (:mod:`app.task.handlers`).
                                                      revise (≤3) ──────────┘            │
                                          confirm ─> SUBMIT ─> END      abandon ─> END ──┘
 
-Degrade: if an LLM call fails (after the client's own retries) or there is no
-LLM, the session is marked ``degraded`` and parks in ANONYMIZE with a static
-form: the member writes the summary (and picks a category) themselves; the
-rest of the flow (CONFIRM, SUBMIT, END) is unchanged. It never raises.
+No model, no intake: only text the model anonymised and the member confirmed
+can be submitted. If an LLM call fails (after the client's own retries), the
+step is undone as if the member had not sent it: the state is what it was, the
+new text is dropped from the session, and the reply (``View.UNAVAILABLE``) lets
+the web layer hand the text back in that one response. The member can try again
+later in the same session; at CONFIRM, the summary already shown can still be
+submitted, which needs no model. When the session's own budget is spent, trying
+again cannot help, so the session ends (except at CONFIRM). Without any LLM, no
+opinion or feedback can be started. It never raises.
 
 Maternity choice (:mod:`app.task.maternity`): when the member's opinion
 involves pregnancy or prenatal / postnatal care, ANONYMIZE may also propose a
@@ -46,7 +51,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Literal
 
-from app.llm.client import LLMResult
+from app.llm.client import LLMErrorCode, LLMResult
 from app.logs import log_event
 from app.task.categories import Categories
 from app.task.handlers import Handlers, JsonLLM
@@ -62,7 +67,6 @@ from app.task.submit import (
     SubmissionKind,
     SubmitHook,
     TicketStatusLookup,
-    is_public_feedback,
 )
 
 logger = logging.getLogger("app.task")
@@ -99,7 +103,7 @@ class View(StrEnum):
     DESCRIBE = "describe"  # free text box (INTAKE / FEEDBACK)
     ANSWER_QUESTION = "answer_question"  # show Reply.question, free text box
     CONFIRM_SUMMARY = "confirm_summary"  # show Reply.summary: confirm / revise / abandon
-    STATIC_FORM = "static_form"  # degraded: member writes summary (+ picks category)
+    UNAVAILABLE = "unavailable"  # no model: intake paused, the typed text is given back
     ASK_TICKET = "ask_ticket"  # ticket id input
     STATUS_RESULT = "status_result"  # Reply.ticket_status, or an error: ask again
     TICKET_ISSUED = "ticket_issued"  # show Reply.ticket_id: "save it, it cannot be recovered"
@@ -111,7 +115,6 @@ class ErrorCode(StrEnum):
     INVALID_EVENT = "TASK_INVALID_EVENT"  # event not accepted in this state
     EMPTY_INPUT = "TASK_EMPTY_INPUT"
     INPUT_TOO_LONG = "TASK_INPUT_TOO_LONG"
-    INVALID_CATEGORY = "TASK_INVALID_CATEGORY"
     REVISION_LIMIT = "TASK_REVISION_LIMIT"
     SUBMIT_FAILED = "TASK_SUBMIT_FAILED"
     # Status lookup; the member stays on the page and can try again.
@@ -154,12 +157,6 @@ class ConfirmDecision:
 
 
 @dataclass(frozen=True)
-class StaticFormInput:
-    summary: str = field(repr=False)
-    category: str | None = None  # required for opinions, ignored for feedback
-
-
-@dataclass(frozen=True)
 class TicketQuery:
     ticket_id: str = field(repr=False)
 
@@ -169,7 +166,7 @@ class Abandon:
     pass
 
 
-Event = ChooseEntry | MemberMessage | ConfirmDecision | StaticFormInput | TicketQuery | Abandon
+Event = ChooseEntry | MemberMessage | ConfirmDecision | TicketQuery | Abandon
 
 
 # ---------------------------------------------------------------- reply
@@ -190,7 +187,8 @@ class Reply:
     category: str | None = None
     ticket_id: str | None = field(default=None, repr=False)
     ticket_status: str | None = None
-    degraded: bool = False
+    # UNAVAILABLE only: this session's own budget is spent (not an outage).
+    session_limit: bool = False
     revisions_left: int | None = None
     error: ErrorCode | None = None
     ended: bool = False
@@ -198,8 +196,7 @@ class Reply:
     # the page shows a fixed "not answered here" notice above the question.
     off_topic: bool = False
     # FEEDBACK / CONFIRM: this feedback will be published as a public GitHub
-    # issue (LLM-anonymised, not degraded), not encrypted; the page must say
-    # so before the member submits.
+    # issue; the page must say so before the member submits.
     public_feedback: bool = False
     # Another event of this session is still being processed (LLM or storage
     # call under way): the page says so instead of offering a form.
@@ -222,8 +219,6 @@ class TaskState:
     summary: str | None = None  # the generalised summary
     maternity_summary: str | None = None  # accepted maternity variant, or None
     keep_maternity: bool = False  # the member's choice; default generalised
-    degraded: bool = False
-    degrade_code: str | None = None
     busy: bool = False
     wiped: bool = False
 
@@ -238,10 +233,18 @@ class TaskState:
         self.wiped = True
 
     def __repr__(self) -> str:
-        return f"TaskState(state={self.state}, lang={self.lang}, degraded={self.degraded})"
+        return f"TaskState(state={self.state}, lang={self.lang})"
 
 
 # ---------------------------------------------------------------- engine
+
+
+class _ModelUnavailable(Exception):
+    """An LLM call gave no result; carries only its error code."""
+
+    def __init__(self, code: str | None) -> None:
+        super().__init__(code or "LLM_UNAVAILABLE")
+        self.code = code or "LLM_UNAVAILABLE"
 
 
 class TaskEngine:
@@ -270,7 +273,7 @@ class TaskEngine:
         feedback_sink: FeedbackSink | None = None,
     ) -> None:
         self._store = store
-        # None: all feedback takes the encrypted submit hook (ticket issued).
+        # None: feedback cannot be submitted (it is never stored as an opinion).
         self._feedback_sink = feedback_sink
         if isinstance(categories, Categories):
             categories = {prompts.lang: categories}
@@ -295,6 +298,11 @@ class TaskEngine:
     def categories(self) -> Categories:
         """Category table of the default language."""
         return self._categories[self.default_lang]
+
+    @property
+    def has_llm(self) -> bool:
+        """Without a model no opinion or feedback can be started."""
+        return self._handlers is not None
 
     def categories_for(self, lang: str) -> Categories:
         return self._categories.get(lang, self.categories)
@@ -360,7 +368,6 @@ class TaskEngine:
             State.INTAKE: View.DESCRIBE,
             State.FEEDBACK: View.DESCRIBE,
             State.CLARIFY: View.ANSWER_QUESTION,
-            State.ANONYMIZE: View.STATIC_FORM,  # only rests here when degraded
             State.CONFIRM: View.CONFIRM_SUMMARY,
             State.STATUS: View.ASK_TICKET,
             State.END: View.ENDED,
@@ -374,29 +381,19 @@ class TaskEngine:
             "lang": st.lang,
             "question": st.question if st.state == State.CLARIFY else None,
             "off_topic": st.off_topic and st.state == State.CLARIFY,
-            "summary": st.summary if st.state in (State.CONFIRM, State.ANONYMIZE) else None,
+            "summary": st.summary if st.state == State.CONFIRM else None,
             "maternity_summary": st.maternity_summary if st.state == State.CONFIRM else None,
             "keep_maternity": st.keep_maternity and st.state == State.CONFIRM,
             "category": st.category,
-            "degraded": st.degraded,
             "revisions_left": (
-                self.limits.max_revisions - st.revision_count
-                if st.state in (State.CONFIRM, State.ANONYMIZE)
-                else None
+                self.limits.max_revisions - st.revision_count if st.state == State.CONFIRM else None
             ),
             "error": error,
-            "public_feedback": self._goes_public(st)
-            and st.state in (State.FEEDBACK, State.ANONYMIZE, State.CONFIRM),
+            "public_feedback": st.flow == Flow.FEEDBACK
+            and st.state in (State.FEEDBACK, State.CONFIRM),
         }
         base.update(kw)
         return Reply(**base)  # type: ignore[arg-type]
-
-    def _goes_public(self, st: TaskState) -> bool:
-        return (
-            self._feedback_sink is not None
-            and st.flow == Flow.FEEDBACK
-            and is_public_feedback(SubmissionKind.FEEDBACK, st.degraded)
-        )
 
     def _finish(self, sid: str, st: TaskState) -> Reply:
         self._move(st, State.END)
@@ -425,35 +422,44 @@ class TaskEngine:
     def _questions(self, sid: str) -> list[str]:
         return [m.text for m in self._store.messages(sid) if m.role == ROLE_ASSISTANT]
 
-    def _handlers_for(self, st: TaskState) -> Handlers | None:
+    def _handlers_for(self, st: TaskState) -> Handlers:
         if self._handlers is None:
-            return None
+            raise _ModelUnavailable(None)
         return self._handlers.get(st.lang) or self._handlers[self.default_lang]
 
-    def _degrade(self, st: TaskState, code: str | None) -> Reply:
-        st.degraded = True
-        st.degrade_code = code or "LLM_UNAVAILABLE"
-        st.question = None
-        st.off_topic = False
-        self._clear_variant(st)
-        log_event(logger, "task.degraded", error_code=st.degrade_code)
-        self._move(st, State.ANONYMIZE)
-        return self._reply(st)
+    def _undone(self, st: TaskState, state: State, code: str) -> Reply:
+        """The model gave no result and the caller took back what the member
+        sent: back to ``state``, or END when this session cannot go on."""
+        log_event(logger, "task.llm_unavailable", error_code=code)
+        limit = code == LLMErrorCode.BUDGET_EXHAUSTED.value
+        if limit and state != State.CONFIRM:
+            flow = st.flow
+            self._move(st, State.END)
+            return Reply(
+                state=State.END,
+                view=View.UNAVAILABLE,
+                flow=flow,
+                lang=st.lang,
+                session_limit=True,
+                ended=True,
+            )
+        self._move(st, state)
+        return self._reply(st, view=View.UNAVAILABLE, session_limit=limit)
 
-    async def _call[T](
-        self, sid: str, st: TaskState, call: Awaitable[LLMResult[T]]
-    ) -> tuple[T | None, str | None]:
-        """Await one handler; any failure becomes (None, error code), never an exception."""
+    async def _call[T](self, sid: str, st: TaskState, call: Awaitable[LLMResult[T]]) -> T:
+        """Await one handler; any failure becomes :class:`_ModelUnavailable`."""
         try:
             result = await call
-        except Exception as e:  # noqa: BLE001 - degrade rather than crash
+        except Exception as e:  # noqa: BLE001 - an outage must not crash the session
             log_event(logger, "task.llm_exception", error_code=type(e).__name__)
             value, code = None, "LLM_EXCEPTION"
         else:
             value = result.value
             code = result.error_code.value if result.error_code else None
         self._ensure_live(sid, st)
-        return value, code
+        if value is None:
+            raise _ModelUnavailable(code)
+        return value
 
     async def _dispatch(self, sid: str, st: TaskState, event: Event) -> Reply:
         s = st.state
@@ -461,8 +467,6 @@ class TaskEngine:
             return self._on_choose(st, event)
         if s in (State.INTAKE, State.CLARIFY, State.FEEDBACK) and isinstance(event, MemberMessage):
             return await self._on_member_message(sid, st, event)
-        if s == State.ANONYMIZE and st.degraded and isinstance(event, StaticFormInput):
-            return self._on_static_form(st, event)
         if s == State.CONFIRM and isinstance(event, ConfirmDecision):
             return await self._on_confirm(sid, st, event)
         if s == State.STATUS and isinstance(event, TicketQuery):
@@ -470,6 +474,9 @@ class TaskEngine:
         return self._reply(st, error=ErrorCode.INVALID_EVENT)
 
     def _on_choose(self, st: TaskState, event: ChooseEntry) -> Reply:
+        if event.entry in ("opinion", "feedback") and self._handlers is None:
+            log_event(logger, "task.llm_unavailable", error_code="LLM_UNAVAILABLE")
+            return self._reply(st, view=View.UNAVAILABLE)
         if event.entry == "opinion":
             st.flow = Flow.OPINION
             self._move(st, State.INTAKE)
@@ -487,8 +494,17 @@ class TaskEngine:
         err = self._check_text(event.text, self.limits.max_input_chars)
         if err:
             return self._reply(st, error=err)
+        before, question, off_topic = st.state, st.question, st.off_topic
         self._store.append(sid, ROLE_MEMBER, event.text)
+        try:
+            return await self._advance(sid, st)
+        except _ModelUnavailable as e:
+            self._store.drop_last(sid)
+            st.question, st.off_topic = question, off_topic
+            return self._undone(st, before, e.code)
 
+    async def _advance(self, sid: str, st: TaskState) -> Reply:
+        """The member's new message is in the session: ask, or go on to CONFIRM."""
         if st.state == State.FEEDBACK:
             return await self._anonymize(sid, st)
 
@@ -496,20 +512,15 @@ class TaskEngine:
         if st.state == State.INTAKE:
             self._move(st, State.CLARIFY)
         if st.clarify_count < self.limits.max_clarify_questions:
-            handlers = self._handlers_for(st)
-            if handlers is None:
-                return self._degrade(st, None)
-            clar, code = await self._call(
+            clar = await self._call(
                 sid,
                 st,
-                handlers.clarify(
+                self._handlers_for(st).clarify(
                     self._member_turns(sid),
                     self._questions(sid),
                     self.limits.max_clarify_questions - st.clarify_count,
                 ),
             )
-            if clar is None:
-                return self._degrade(st, code)
             if clar.missing:
                 st.clarify_count += 1
                 # Shown as a notice only; never a guard strike.
@@ -524,12 +535,8 @@ class TaskEngine:
 
     async def _categorize(self, sid: str, st: TaskState) -> Reply:
         self._move(st, State.CATEGORIZE)
-        handlers = self._handlers_for(st)
-        if handlers is None:
-            return self._degrade(st, None)
-        cat, code = await self._call(sid, st, handlers.categorize(self._member_turns(sid)))
-        if cat is None:
-            return self._degrade(st, code)
+        turns = self._member_turns(sid)
+        cat = await self._call(sid, st, self._handlers_for(st).categorize(turns))
         st.category = cat.category
         return await self._anonymize(sid, st)
 
@@ -537,21 +544,16 @@ class TaskEngine:
         self, sid: str, st: TaskState, revision_request: str | None = None
     ) -> Reply:
         self._move(st, State.ANONYMIZE)
-        handlers = self._handlers_for(st)
-        if handlers is None:
-            return self._degrade(st, None)
-        anon, code = await self._call(
+        anon = await self._call(
             sid,
             st,
-            handlers.anonymize(
+            self._handlers_for(st).anonymize(
                 self._member_turns(sid),
                 kind=(st.flow or Flow.OPINION).value,
                 previous_summary=st.summary if revision_request is not None else None,
                 revision_request=revision_request,
             ),
         )
-        if anon is None:
-            return self._degrade(st, code)
         # Code check: department / title words the member wrote that the
         # model left in (app/task/identifiers.py). Same rule for both texts,
         # so the maternity variant stays a small edit of the summary.
@@ -574,28 +576,10 @@ class TaskEngine:
         self._move(st, State.CONFIRM)
         return self._reply(st)
 
-    def _on_static_form(self, st: TaskState, event: StaticFormInput) -> Reply:
-        err = self._check_text(event.summary, self.limits.max_summary_chars)
-        if err:
-            return self._reply(st, error=err)
-        if st.flow == Flow.OPINION:
-            if event.category not in self.categories_for(st.lang):
-                return self._reply(st, error=ErrorCode.INVALID_CATEGORY)
-            st.category = event.category
-        st.summary = event.summary.strip()
-        self._clear_variant(st)  # the member wrote it: nothing to choose
-        self._move(st, State.CONFIRM)
-        return self._reply(st)
-
     async def _on_confirm(self, sid: str, st: TaskState, event: ConfirmDecision) -> Reply:
         if event.action == "abandon":
             return self._finish(sid, st)
         if event.action == "revise":
-            if st.degraded:
-                # The member edits their own text: the static form again,
-                # prefilled. No model call, so no note and no limit.
-                self._move(st, State.ANONYMIZE)
-                return self._reply(st)
             if st.revision_count >= self.limits.max_revisions:
                 return self._reply(st, error=ErrorCode.REVISION_LIMIT)
             note = event.note
@@ -606,7 +590,13 @@ class TaskEngine:
             st.revision_count += 1
             if note:
                 self._store.append(sid, ROLE_REVISION, note)
-            return await self._anonymize(sid, st, revision_request=note or "")
+            try:
+                return await self._anonymize(sid, st, revision_request=note or "")
+            except _ModelUnavailable as e:
+                st.revision_count -= 1
+                if note:
+                    self._store.drop_last(sid)
+                return self._undone(st, State.CONFIRM, e.code)
         if event.action == "confirm":
             if event.keep_maternity and st.maternity_summary is None:
                 return self._reply(st, error=ErrorCode.CHOICE_UNAVAILABLE)
@@ -624,11 +614,12 @@ class TaskEngine:
             kind=SubmissionKind(st.flow.value),
             summary=chosen,
             category=st.category if st.flow == Flow.OPINION else None,
-            degraded=st.degraded,
             lang=st.lang,
         )
         try:
-            if self._feedback_sink is not None and self._goes_public(st):
+            if st.flow == Flow.FEEDBACK:
+                if self._feedback_sink is None:
+                    raise RuntimeError("no feedback sink")
                 # Only the confirmed text and its language leave the session.
                 await self._feedback_sink.enqueue(submission.summary, submission.lang)
                 ticket = None

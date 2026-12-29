@@ -112,6 +112,13 @@ class InMemorySessionStore:
             s.messages.append(Message(role=role, text=text))
             s.last_active = self._clock()
 
+    def drop_last(self, sid: str) -> None:
+        """Take back the last :meth:`append` (the message was not accepted)."""
+        with self._lock:
+            messages = self._live(sid).messages
+            if messages:
+                messages.pop()
+
     def touch(self, sid: str) -> None:
         """Mark the session active (raises SessionNotFound if it expired)."""
         with self._lock:

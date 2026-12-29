@@ -36,9 +36,9 @@ def render_report(lang: str = "ja", *, fallback: bool = False) -> str:
         )
     ]
     records = [
-        {"ticket": T1, "summary": "a", "degraded": False, "date": "2026-11-02"},
-        {"ticket": T2, "summary": "b", "degraded": True, "date": "2026-11-10"},
-        {"ticket": T3, "summary": "未分類の摘要", "degraded": False, "date": "2026-12-01"},
+        {"ticket": T1, "summary": "a", "date": "2026-11-02"},
+        {"ticket": T2, "summary": "b", "date": "2026-11-10"},
+        {"ticket": T3, "summary": "未分類の摘要", "date": "2026-12-01"},
     ]
     groups = [
         summarize_mod.CategoryGroup(
@@ -47,13 +47,10 @@ def render_report(lang: str = "ja", *, fallback: bool = False) -> str:
             records=records,
             themes=None if fallback else themes,
             unassigned=[] if fallback else [records[2]],
-            degraded_tickets=[T2],
         )
     ]
     stats = {
         "total": 3,
-        "degraded": 1,
-        "degraded_tickets": [T2],
         "period_from": "2026-11-02",
         "period_to": "2026-12-01",
         "monthly": {"2026-11": 2, "2026-12": 1},
@@ -184,7 +181,6 @@ def test_prepare_strips_tickets_and_per_summary_sections(lang):
     for t in (T1, T2, T3):
         assert t not in shared
     assert "未分類の摘要" not in shared  # unassigned section removed
-    assert summarize_mod.TEXT[lang]["priority"] not in shared
     assert "残業代の計算" in shared and "2026-11" in shared
 
 

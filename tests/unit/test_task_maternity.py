@@ -22,8 +22,8 @@ from app.task import (
     PromptLoader,
     SessionNotFound,
     State,
-    StaticFormInput,
     TaskLimits,
+    View,
 )
 from app.task.maternity import accept_variant, mentions_maternity, variant_problem
 from app.task.schemas import MAX_SUMMARY_CHARS, AnonymizeOutput
@@ -246,7 +246,7 @@ def test_invalid_variant_falls_back_to_generalised_only(anon):
 
     async def go():
         sid, reply = await to_confirm(engine)
-        assert reply.state == State.CONFIRM and not reply.degraded
+        assert reply.state == State.CONFIRM
         assert reply.maternity_summary is None
         stale = await engine.handle(sid, ConfirmDecision("confirm", keep_maternity=True))
         assert stale.error == ErrorCode.CHOICE_UNAVAILABLE
@@ -307,34 +307,32 @@ def test_revision_limit_unchanged():
     assert run(go()).error == ErrorCode.REVISION_LIMIT
 
 
-def test_degrade_on_revision_clears_the_variant():
+def test_failed_revision_keeps_both_texts():
     engine, _, hook = make(preg_llm(both(), Fail()))
 
     async def go():
         sid, _ = await to_confirm(engine)
         reply = await engine.handle(sid, ConfirmDecision("revise", note=NOTE))
-        assert reply.degraded and reply.state == State.ANONYMIZE
-        reply = await engine.handle(sid, StaticFormInput("自分で書いた要約", "rules"))
-        assert reply.maternity_summary is None and reply.keep_maternity is False
-        return await engine.handle(sid, ConfirmDecision("confirm"))
+        assert reply.view == View.UNAVAILABLE and reply.state == State.CONFIRM
+        page = engine.view(sid)
+        assert (page.summary, page.maternity_summary) == (GEN, MAT)
+        return await engine.handle(sid, ConfirmDecision("confirm", keep_maternity=True))
 
     run(go())
-    assert hook.submissions[0].summary == "自分で書いた要約"
-    assert hook.submissions[0].degraded
+    assert [s.summary for s in hook.submissions] == [MAT]
 
 
 def test_feedback_flow_never_offers_the_choice():
-    engine, _, hook = make(FakeLLM(anonymize=[both()]))
+    engine, _, _ = make(FakeLLM(anonymize=[both()]))
 
     async def go():
         sid, _ = engine.start()
         await engine.handle(sid, ChooseEntry("feedback"))
         reply = await engine.handle(sid, MemberMessage(RAW_PREG))
-        assert reply.maternity_summary is None
-        return await engine.handle(sid, ConfirmDecision("confirm"))
+        assert reply.maternity_summary is None and reply.summary == GEN
+        return await engine.handle(sid, ConfirmDecision("confirm", keep_maternity=True))
 
-    run(go())
-    assert hook.submissions[0].summary == GEN
+    assert run(go()).error == ErrorCode.CHOICE_UNAVAILABLE
 
 
 def test_chinese_session():

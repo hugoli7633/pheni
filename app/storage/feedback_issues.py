@@ -17,13 +17,9 @@ language** to a local queue, and a background task in the app
   daily cap, the item stays queued and is retried every ``interval_s``. The
   member always sees the same "received" page.
 * The queue (``<data dir>/feedback-issues/``, dir 0700, files 0600) holds
-  only ``{"lang", "text"}`` per item. It is the one place where a
-  confirmed summary is on disk in plaintext; it is anonymised, confirmed and
-  about to be public anyway. Raw conversation never reaches it.
+  only ``{"lang", "text"}`` per item, in plaintext: the text is anonymised,
+  confirmed and about to be public anyway. Raw conversation never reaches it.
 * Logs: event type, duration and error code only.
-
-Degraded feedback (written by the member in the static form, without LLM
-anonymisation) does not come here: it keeps the encrypted path with a ticket.
 """
 
 from __future__ import annotations
@@ -32,12 +28,9 @@ import asyncio
 import contextlib
 import json
 import logging
-import os
 import re
-import tempfile
 import time
 import unicodedata
-import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
@@ -47,6 +40,7 @@ from typing import Protocol
 from app.config import FEEDBACK_ISSUE_LABEL, SUPPORTED_LANGS, FeedbackIssueSettings
 from app.jst import today_jst
 from app.logs import log_event
+from app.storage.files import open_private_dir, write_private
 from app.storage.github_issues import GitHubIssueClient, valid_repo, valid_token
 
 logger = logging.getLogger("app.storage.feedback_issues")
@@ -155,8 +149,7 @@ class FeedbackIssueQueue:
 
     def __init__(self, dir: Path) -> None:
         self._dir = Path(dir)
-        self._dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(self._dir, 0o700)
+        open_private_dir(self._dir)
 
     @property
     def dir(self) -> Path:
@@ -164,23 +157,11 @@ class FeedbackIssueQueue:
 
     def put(self, text: str, lang: str) -> Path:
         payload = json.dumps({"lang": lang, "text": text}, ensure_ascii=False, sort_keys=True)
-        # mkstemp creates the file 0600; the rename keeps it.
-        fd, tmp_name = tempfile.mkstemp(dir=self._dir, suffix=".tmp")
-        try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            final = self._dir / f"{uuid.uuid4().hex}.json"
-            os.replace(tmp_name, final)
-        except BaseException:
-            Path(tmp_name).unlink(missing_ok=True)
-            raise
-        return final
+        return write_private(self._dir, payload.encode("utf-8"), day=today_jst())
 
     def pending(self) -> list[QueuedFeedback]:
-        """Queued items, oldest first. Unreadable files are skipped (kept)."""
+        """Queued items, oldest day first (the file time is a date only).
+        Unreadable files are skipped (kept)."""
         items: list[tuple[int, QueuedFeedback]] = []
         for path in self._dir.glob("*.json"):
             try:
