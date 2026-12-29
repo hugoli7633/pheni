@@ -8,6 +8,7 @@ import os
 import re
 import socket
 import subprocess  # noqa: S404
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -181,21 +182,26 @@ def test_only_tls_is_passed_on(tmp_path: Path) -> None:
 
 
 def test_connections_per_address_are_limited(tmp_path: Path) -> None:
-    def refused(s: socket.socket) -> bool:
+    """At most `limit` stay open. Which ones is up to HAProxy: its threads
+    accept in any order."""
+
+    def still_open(s: socket.socket) -> bool:
         s.settimeout(0.5)
         try:
-            return s.recv(1) == b""
+            return s.recv(1) != b""
         except TimeoutError:
-            return False
-        except ConnectionResetError:
             return True
+        except ConnectionResetError:
+            return False
 
     with haproxy(tmp_path, free_port(), limit=3) as proxy:
+        time.sleep(0.5)  # the readiness check's connection no longer counts
         held: list[socket.socket] = []
         try:
-            for _ in range(5):
-                held.append(socket.create_connection(("127.0.0.1", proxy.port), timeout=5))
-            assert [refused(s) for s in held] == [False, False, False, True, True]
+            for _ in range(8):
+                with suppress(ConnectionResetError):  # refused at once
+                    held.append(socket.create_connection(("127.0.0.1", proxy.port), timeout=5))
+            assert sum(still_open(s) for s in held) == 3
         finally:
             for s in held:
                 s.close()

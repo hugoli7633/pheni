@@ -195,7 +195,10 @@ def test_caddy_gets_its_certificate_with_the_registered_account(
         (policy,) = config["apps"]["tls"]["automation"]["policies"]
         (issuer,) = policy["issuers"]  # everything else as in the Caddyfile
         issuer |= {"ca": pebble.directory, "trusted_roots_pem_files": [str(pebble.ca)]}
-        entry.target = config["apps"]["http"]["servers"]["srv1"]["listen"][0].split(":")[1]
+        # Caddy numbers its servers by address, so not a fixed name.
+        servers = config["apps"]["http"]["servers"].values()
+        (listen,) = [s["listen"][0] for s in servers if "listener_wrappers" in s]
+        entry.target = int(listen.rsplit(":", 1)[1])
         return config
 
     app = FakeApp()
