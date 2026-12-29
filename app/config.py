@@ -14,6 +14,11 @@ from pathlib import Path
 _TRUE = {"1", "true", "yes", "on"}
 # Language tag for prompts/<lang>/ and category labels ("ja", "zh", "zh-TW"...).
 LANG_RE = re.compile(r"^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")
+# PHENI_PRIMARY_URL / PHENI_BACKUP_URL: an https origin with a DNS name.
+SITE_URL_RE = re.compile(
+    r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+    r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::[1-9][0-9]{0,4})?/?"
+)
 # Conversation languages a member can pick (UI text, prompts, category labels).
 # "zh" is Simplified Chinese.
 SUPPORTED_LANGS: tuple[str, ...] = ("ja", "zh")
@@ -92,6 +97,11 @@ class WebSettings:
     # Secure flag on the session cookie. Turn off only for plain-HTTP local
     # development (http://127.0.0.1); production is served over HTTPS.
     cookie_secure: bool = True
+    # The two addresses members can use (deploy/edge/README.md), as origins:
+    # the self-hosted entry and Tailscale Funnel. Both or neither; the pages
+    # name them and describe the way through the entry server only when set.
+    primary_url: str | None = None
+    backup_url: str | None = None
 
 
 # The public repository (code and prompts). Linked from the footer of every
@@ -142,9 +152,28 @@ def _feedback_issues(env: Mapping[str, str]) -> FeedbackIssueSettings:
     )
 
 
+def _site_url(env: Mapping[str, str], name: str) -> str | None:
+    """``https://host`` or ``https://host:port``, nothing else: it is shown on
+    pages and used as a link."""
+    value = _get(env, name, "")
+    if not value:
+        return None
+    if not SITE_URL_RE.fullmatch(value):
+        raise ValueError(f"{name} must look like https://name.example (lower case, no path)")
+    return value.rstrip("/")
+
+
+def _site_urls(env: Mapping[str, str]) -> tuple[str | None, str | None]:
+    primary, backup = _site_url(env, "PHENI_PRIMARY_URL"), _site_url(env, "PHENI_BACKUP_URL")
+    if (primary is None) != (backup is None) or (primary is not None and primary == backup):
+        raise ValueError("set PHENI_PRIMARY_URL and PHENI_BACKUP_URL to two addresses, or neither")
+    return primary, backup
+
+
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     env = os.environ if env is None else env
     defaults = LLMSettings()
+    primary_url, backup_url = _site_urls(env)
     llm = LLMSettings(
         base_url=_get(env, "PHENI_LLM_BASE_URL", defaults.base_url),
         model=_get(env, "PHENI_LLM_MODEL", defaults.model),
@@ -167,5 +196,9 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
             dev_fake=_bool(env, "PHENI_DEV_FAKE_STORAGE", False),
             feedback_issues=_feedback_issues(env),
         ),
-        web=WebSettings(cookie_secure=_bool(env, "PHENI_COOKIE_SECURE", True)),
+        web=WebSettings(
+            cookie_secure=_bool(env, "PHENI_COOKIE_SECURE", True),
+            primary_url=primary_url,
+            backup_url=backup_url,
+        ),
     )

@@ -155,6 +155,8 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 .access-form .hint { font-size: .85rem; }
 .guide-link { margin-top: 2rem; border-top: 1px solid var(--border); padding-top: .75rem; font-size: .92rem; }
 .guide-link a { color: var(--accent); }
+.other-site { font-size: .85rem; overflow-wrap: anywhere; }
+.other-site a { color: var(--accent); }
 
 /* "How it works / your data" (_guide.html). Server-rendered <dialog open>, so
    it must look like a modal card without JavaScript too: a fixed, centred,

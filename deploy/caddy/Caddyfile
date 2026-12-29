@@ -1,31 +1,77 @@
 # Reverse proxy for フェニ酱 (PROJECT_SPEC.md §5, deploy/README.md).
 #
+# Two entries share one configuration (the named routes below; `invoke` is used
+# because tests/privacy refuses `import`, which could hide a log directive):
+#   :8088  Tailscale Funnel, always on (deploy/macos/funnel.md)
+#   :8444  the self-hosted entry, only when deploy/macos/run-caddy.sh is given
+#          PHENI_EDGE_DOMAIN (deploy/edge/README.md)
+#
 # Privacy (CLAUDE.md): there is deliberately NO `log` directive, so Caddy
-# writes no per-request access log -- only its own error output, which carries
-# no request bodies and no client IPs. The app sets its own security headers
-# (including CSP), so Caddy adds headers to the maintenance page only and
-# never overrides the app.
+# writes no per-request access log. Its own error output can still name client
+# addresses (e.g. "aborting with incomplete response" prints the request with
+# X-Forwarded-For), so run-caddy.sh passes it through stderr-filter.awk; use
+# that filter in any other deployment too. The app sets its own security
+# headers (including CSP), so Caddy adds headers to the maintenance page only
+# and never overrides the app.
 #
 # Maintenance mode: touch {$PHENI_DATA_DIR}/maintenance.flag to serve
 # deploy/caddy/maintenance.html (503) for every path; the same page is served
 # when the app fails with 502/503/504. See deploy/README.md.
 {
 	admin off
+	# No port-80 listener for http -> https redirects.
+	auto_https disable_redirects
+
+	# The self-hosted entry only: these options apply to the server on this
+	# exact address and to no other, so :8088 never reads a PROXY header.
+	servers 127.0.0.1:{$PHENI_EDGE_PORT:8444} {
+		# No HTTP/3: UDP would go around the PROXY header check.
+		protocols h1 h2
+		listener_wrappers {
+			# HAProxy on the entry server sends the member's address in a
+			# PROXY v2 header, in front of the TLS bytes. REQUIRE: a
+			# connection without that header is refused. `allow` would not do:
+			# it accepts connections that send none. The deny list is every
+			# address except 127.0.0.0/8, so only this machine (tailscaled)
+			# is believed, whatever the listener is bound to.
+			proxy_protocol {
+				timeout 5s
+				deny 0.0.0.0/2 64.0.0.0/3 96.0.0.0/4 112.0.0.0/5 120.0.0.0/6 124.0.0.0/7 126.0.0.0/8 128.0.0.0/1 ::/0
+				fallback_policy REQUIRE
+			}
+			tls
+		}
+	}
 }
 
-# Port via env so it never clashes with other local services (e.g. the local
-# LLM proxy on 8080); default 8088.
-:{$PHENI_HTTP_PORT:8088} {
-	# Listen address: loopback only by default, so nobody on the LAN can reach
-	# the app over plain HTTP and Tailscale Funnel stays the only inbound door
-	# (deploy/macos/funnel.md). The macOS deploy sets PHENI_HTTP_BIND=127.0.0.1
-	# explicitly (deploy/macos/run-caddy.sh); a deploy that must be reachable
-	# from other hosts (e.g. Caddy in a container on Linux) sets
-	# PHENI_HTTP_BIND=0.0.0.0, or ":" for exactly what omitting `bind` would
-	# do (all interfaces, IPv4+IPv6). Verified against caddy v2.11.9:
-	# `bind 127.0.0.1` does NOT also cover ::1.
-	bind {$PHENI_HTTP_BIND:127.0.0.1}
+# The maintenance page, for every path.
+&(maintenance) {
+	# `templates` fills in the {{ ... }} placeholders, `file_server` serves the
+	# file and forces the status to 503.
+	#
+	# Two roots on purpose: files are served from PHENI_CADDY_ROOT only, and
+	# every path is rewritten to /maintenance.html, so no request can name a
+	# file in the data dir. The page itself may read files below the templates
+	# root, which is the `maintenance` subdirectory and not the data dir: the
+	# outbox, ticket index, feedback queue and logs are outside of it.
+	root * {$PHENI_CADDY_ROOT:/srv/pheni/deploy/caddy}
+	rewrite * /maintenance.html
+	templates {
+		root {$PHENI_DATA_DIR:/srv/pheni/data}/maintenance
+	}
+	file_server {
+		status 503
+	}
+	# The app is not involved here, so the page sets its own minimal
+	# headers. No CSP on purpose: the app's CSP must stay untouched for
+	# proxied pages, and Caddy must not override it.
+	header X-Content-Type-Options "nosniff"
+	header X-Frame-Options "DENY"
+	header Referrer-Policy "same-origin"
+}
 
+# Everything both entries do with a request.
+&(pheni) {
 	# Compress text responses; the maintenance page benefits too.
 	encode gzip
 
@@ -42,29 +88,8 @@
 	}
 
 	# Flag present: serve the static maintenance page for EVERY path, 503.
-	# `templates` fills in the {{ ... }} placeholders, `file_server` serves the
-	# file and forces the status to 503.
-	#
-	# Two roots on purpose: files are served from PHENI_CADDY_ROOT only, and
-	# every path is rewritten to /maintenance.html, so no request can name a
-	# file in the data dir. The page itself may read files below the templates
-	# root, which is the `maintenance` subdirectory and not the data dir: the
-	# outbox, ticket index, feedback queue and logs are outside of it.
 	handle @flagged {
-		root * {$PHENI_CADDY_ROOT:/srv/pheni/deploy/caddy}
-		rewrite * /maintenance.html
-		templates {
-			root {$PHENI_DATA_DIR:/srv/pheni/data}/maintenance
-		}
-		file_server {
-			status 503
-		}
-		# The app is not involved here, so the page sets its own minimal
-		# headers. No CSP on purpose: the app's CSP must stay untouched for
-		# proxied pages, and Caddy must not override it.
-		header X-Content-Type-Options "nosniff"
-		header X-Frame-Options "DENY"
-		header Referrer-Policy "same-origin"
+		invoke maintenance
 	}
 
 	# Normal traffic: reverse proxy to the app. No access log is written, so
@@ -77,25 +102,71 @@
 		# X-Forwarded-For to the public client IP (dropping whatever the
 		# client sent). Trusting loopback makes Caddy append to that header
 		# instead of replacing it with 127.0.0.1. With the loopback-only
-		# `bind` above, tailscaled is the only peer that can reach this site
+		# `bind` of :8088, tailscaled is the only peer that can reach that site
 		# at all; if PHENI_HTTP_BIND is ever widened, any other peer (e.g. a
 		# tailnet device talking to :8088 directly) is untrusted: Caddy then
-		# replaces the header with that peer's address. Nothing is logged.
+		# replaces the header with that peer's address. The self-hosted entry
+		# removes the header before it gets here, and its peer is the member's
+		# own address from the PROXY header, so Caddy sets the header to
+		# exactly that. Nothing is logged.
 		trusted_proxies 127.0.0.1/32 ::1/128
 	}
+}
+
+# Port via env so it never clashes with other local services (e.g. the local
+# LLM proxy on 8080); default 8088.
+:{$PHENI_HTTP_PORT:8088} {
+	# Listen address: loopback only by default, so nobody on the LAN can reach
+	# the app over plain HTTP and Tailscale Funnel stays the only inbound door
+	# (deploy/macos/funnel.md). The macOS deploy sets PHENI_HTTP_BIND=127.0.0.1
+	# explicitly (deploy/macos/run-caddy.sh); a deploy that must be reachable
+	# from other hosts (e.g. Caddy in a container on Linux) sets
+	# PHENI_HTTP_BIND=0.0.0.0, or ":" for exactly what omitting `bind` would
+	# do (all interfaces, IPv4+IPv6). Verified against caddy v2.11.9:
+	# `bind 127.0.0.1` does NOT also cover ::1.
+	bind {$PHENI_HTTP_BIND:127.0.0.1}
+
+	invoke pheni
 
 	# App down or erroring (502/503/504): same maintenance page, forced 503.
 	handle_errors 502 503 504 {
-		root * {$PHENI_CADDY_ROOT:/srv/pheni/deploy/caddy}
-		rewrite * /maintenance.html
-		templates {
-			root {$PHENI_DATA_DIR:/srv/pheni/data}/maintenance
+		invoke maintenance
+	}
+}
+
+# The self-hosted entry (deploy/edge/README.md): browser -> HAProxy on the entry
+# server (TCP only, never decrypts) -> tailnet -> `tailscale serve --tcp` ->
+# here, where TLS ends. run-caddy.sh sets PHENI_EDGE_SITE to
+# https://<domain>:<port>. While it is unset, the default below turns this
+# block into a snippet that nothing uses: no listener, no certificate, no
+# connection to the CA. (An empty value is a config error; run-caddy.sh unsets
+# it.)
+{$PHENI_EDGE_SITE:(edge_disabled)} {
+	# Always loopback, whatever PHENI_HTTP_BIND says.
+	bind 127.0.0.1
+
+	# Let's Encrypt only (naming the issuer drops Caddy's ZeroSSL fallback),
+	# TLS-ALPN-01 only, without an e-mail address. The challenge arrives on
+	# this same listener; alt_tlsalpn_port tells Caddy so, otherwise it would
+	# open port 443 itself. The ACME account is registered beforehand
+	# (deploy/macos/acme_account.py) and picked up from Caddy's storage, so
+	# that a CAA record can name it.
+	tls {
+		issuer acme {
+			dir {$PHENI_EDGE_ACME_CA:https://acme-v02.api.letsencrypt.org/directory}
+			disable_http_challenge
+			alt_tlsalpn_port {$PHENI_EDGE_PORT:8444}
 		}
-		file_server {
-			status 503
-		}
-		header X-Content-Type-Options "nosniff"
-		header X-Frame-Options "DENY"
-		header Referrer-Policy "same-origin"
+	}
+
+	# Whatever the browser put there is not an address we believe; see
+	# trusted_proxies above.
+	request_header -X-Forwarded-For
+
+	invoke pheni
+
+	# App down or erroring (502/503/504): same maintenance page, forced 503.
+	handle_errors 502 503 504 {
+		invoke maintenance
 	}
 }

@@ -37,6 +37,23 @@ guide:
   more_link: 利用ガイド（GitHub）
   close: わかりました
 
+# Two addresses (PHENI_PRIMARY_URL / PHENI_BACKUP_URL). Shown only while both
+# are set, i.e. once the self-hosted entry is in use. Must agree with
+# docs/for-members.md.
+sites:
+  heading: 2つのアドレス
+  primary: メインのアドレス：
+  backup: 予備のアドレス：
+  usage:
+    - 片方につながらないときは、もう片方をお使いください。両方を今のうちに保存しておくと安心です。
+    - アクセスコードは同じです。受付番号での進捗確認も、どちらからでもできます。
+    - 会話はアドレスをまたいで続けられません。もう片方では最初からになります。
+  data:
+    - メインのアドレスを使うと、通信は代表が米国で借りているサーバー（Google Cloud）を通ります。このサーバーからは、あなたの IP アドレス、アクセスした時刻、通信量が見えますが、入力した内容は暗号化されていて見えません。このサーバーでアクセスの記録（ログ）は取っていません。
+    - 予備のアドレスを使うと、通信は Tailscale 社の中継サーバーを通ります。中継サーバーからは IP アドレスなどが見えますが、入力した内容は暗号化されていて見えません。
+  save_backup: つながらないときのために、予備のアドレスも保存しておいてください：
+  save_primary: いまお使いなのは予備のアドレスです。メインのアドレス：
+
 dev_banner: 開発モード：送信内容はメモリ上の仮ストレージに置かれ、保存されません。再起動で消えます。
 
 lang_switch:

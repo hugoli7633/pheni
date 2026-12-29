@@ -14,7 +14,7 @@
 
 1. 不记录身份：不登录，不存姓名/邮箱。IP 只以内存中的 HMAC 形式存在，使用每日轮换的随机盐值。
 2. 原始对话只存在于进程内存中，并在会话结束、空闲超时、最大存活时间和关停时被清除。
-3. 日志只包含事件类型、耗时和错误码。访问日志（access log）是关闭的。
+3. 日志只包含事件类型、耗时和错误码。访问日志（access log）是关闭的，反向代理自己的错误信息也去掉了客户端地址。
 4. 只保存经社员确认的脱敏摘要：明文，字段固定，只带日期（日本时间），放在仅所有者可读的文件里（目录 0700、文件 0600），直到移到代表的 Google Drive。原始对话、未确认的草稿、未经本地 LLM 脱敏的文字、身份信息和具体时刻从不写入磁盘。服务器没有整盘加密：能登录服务器的管理员可以读到已确认的摘要，这一点已如实告知社员。对系统的反馈（kind=feedback，2026-12-16 所有者决定，见 [PROJECT_SPEC §1](PROJECT_SPEC.md)）经本地 LLM 脱敏，社员在确认页被告知会公开并确认后，作为公开 GitHub issue 发布（标签 `member-feedback`），只含确认后的脱敏文本及其语言。
 5. 聊天服务不调用任何外部 AI；其唯一的出站流量是所配置的本地 OpenAI 兼容 endpoint。例外（见 [PROJECT_SPEC §1](PROJECT_SPEC.md)）：作为公开 GitHub issue 发布的系统反馈是公开的，维护者和 coding AI 可能阅读；聊天服务本身仍不调用任何外部 AI，其唯一的另一处出站流量是 GitHub API，只用于发布这些 issue。
 6. 每个页面都显示已部署的 commit hash。
@@ -35,7 +35,7 @@ scripts/           dev_run.sh, model evaluation, privacy PR scope check
 prompts/           public per-state prompts
 config/            limits / categories / announcements tables
 cli/               representative's offline tools
-deploy/            caddy (no access log), macos, linux
+deploy/            caddy (no access log), macos, edge (self-hosted entry), linux
 tests/privacy/     privacy constraint tests (protected, see CLAUDE.md)
 tests/unit/        everything else
 docs/              handover and member-facing docs
@@ -93,6 +93,9 @@ python -m app
 生产环境在 Caddy 之后以 HTTPS 运行 `python -m app`，使用
 `PHENI_COOKIE_SECURE=1`（默认值）；没有配置好的访问码
 （`PHENI_DATA_DIR/access_code.json`，见 `docs/handover.md` §4.8）时会拒绝启动。
+
+社员通过 Tailscale Funnel 访问；也可以另外启用一个使用自己域名的自建入口：一台只转发 TCP、
+无法解密的小服务器（[deploy/edge/README.md](deploy/edge/README.md)）。两种方式的 TLS 都在 Mac mini 上终结。
 
 ### Web 层说明
 
@@ -262,7 +265,8 @@ uv run pytest tests/privacy      # privacy constraints
 PHENI_PRIVACY_STRICT=1 uv run pytest tests/privacy   # release gate: pending checks fail
 ```
 
-没有测试会访问网络。
+没有测试会访问网络。反向代理的测试会运行 `PATH` 里真实的 `caddy`、`haproxy`、`pebble`、
+`pebble-challtestsrv`，没有就跳过；设了 `PHENI_REQUIRE_PROXIES=1`（CI 就是这样）时，缺少任何一个都算失败。
 
 ### 待实现的隐私检查
 

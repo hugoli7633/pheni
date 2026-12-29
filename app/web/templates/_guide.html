@@ -9,9 +9,18 @@
   <ul>
   {% for p in t.guide.usage %}<li>{{ p }}</li>{% endfor %}
   </ul>
+  {% if site_urls %}
+  <h3>{{ t.sites.heading }}</h3>
+  <ul>
+  <li>{{ t.sites.primary }} <a href="{{ site_urls.primary }}/" rel="noopener noreferrer">{{ site_urls.primary }}</a></li>
+  <li>{{ t.sites.backup }} <a href="{{ site_urls.backup }}/" rel="noopener noreferrer">{{ site_urls.backup }}</a></li>
+  {% for p in t.sites.usage %}<li>{{ p }}</li>{% endfor %}
+  </ul>
+  {% endif %}
   <h3>{{ t.guide.data_heading }}</h3>
   <ul>
   {% for p in t.guide.data %}<li>{{ p }}</li>{% endfor %}
+  {% if site_urls %}{% for p in t.sites.data %}<li>{{ p }}</li>{% endfor %}{% endif %}
   </ul>
   {% if source_url %}<p class="hint">{{ t.guide.more }} <a href="{{ source_url }}/blob/main/docs/for-members.md" rel="noopener noreferrer">{{ t.guide.more_link }}</a></p>{% endif %}
   <p class="guide-close"><a href="/" class="button primary" data-guide-close>{{ t.guide.close }}</a></p>

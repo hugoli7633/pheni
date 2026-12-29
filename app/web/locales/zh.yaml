@@ -37,6 +37,23 @@ guide:
   more_link: 使用指南（GitHub）
   close: 我知道了
 
+# Two addresses (PHENI_PRIMARY_URL / PHENI_BACKUP_URL). Shown only while both
+# are set, i.e. once the self-hosted entry is in use. Must agree with
+# docs/for-members.md.
+sites:
+  heading: 两个网址
+  primary: 主网址：
+  backup: 备用网址：
+  usage:
+    - 其中一个打不开时，请使用另一个。建议现在就把两个网址都保存下来。
+    - 两个网址的访问码相同，用受理编号查询进度也都可以。
+    - 对话不能跨网址继续，换到另一个网址需要从头开始。
+  data:
+    - 使用主网址时，连接会经过代表在美国租用的服务器（Google Cloud）。这台服务器能看到你的 IP 地址、访问时间和流量大小，但你输入的内容是加密的，它看不到。我们不在这台服务器上记录访问日志。
+    - 使用备用网址时，连接会经过 Tailscale 公司的中继服务器。中继服务器能看到你的 IP 地址等信息，但你输入的内容是加密的，它看不到。
+  save_backup: 为防打不开，请把备用网址也保存下来：
+  save_primary: 你现在使用的是备用网址。主网址：
+
 dev_banner: 开发模式：提交的内容只存放在内存中的临时存储里，不会保存，重启后即消失。
 
 access:

@@ -19,6 +19,7 @@ OpenAI-compatible runtime can replace `com.pheni.llm` without code changes.
 | `run-app.sh` / `run-caddy.sh` / `run-llm.sh` / `run-upload.sh` | wrappers that source the 0600 env file (launchd cannot) and exec the service |
 | `install.sh` | render plists into `~/Library/LaunchAgents`, create the data dir (0700), `launchctl bootstrap` — idempotent, `--dry-run` supported, never sudo |
 | `uninstall.sh` | `launchctl bootout` + remove plists (data dir and model file kept) |
+| `acme_account.py` | registers the ACME account of the self-hosted entry before its first certificate ([../edge/README.md](../edge/README.md)) |
 | `funnel.md` | exposing Caddy `:8088` via Tailscale Funnel + the TLS-decrypting-proxy caveat |
 | `checklist.md` | go-live checklist (sleep, UPS, FileVault, access, tests, …) |
 
@@ -41,6 +42,9 @@ UV_CACHE_DIR=$HOME/.local/cache/uv      # optional: keep uv's cache under ~/.loc
 PHENI_COMMIT_SHA=                       # = git rev-parse HEAD of the deploy
 PHENI_RCLONE_REMOTE=gdrive:pheni-outbox # optional; this is the default
 PHENI_GITHUB_ISSUE_TOKEN=               # feedback -> public issue; fine-grained PAT, see docs/handover.md 4.10
+PHENI_EDGE_DOMAIN=                      # self-hosted entry; empty = off (deploy/edge/README.md)
+PHENI_PRIMARY_URL=                      # https://... shown on the pages; both or neither,
+PHENI_BACKUP_URL=                       #   and only once the self-hosted entry is in use
 EOF
 chmod 600 ~/.config/pheni/pheni.env
 
@@ -248,7 +252,8 @@ the plists set `Umask` 077 so the log files launchd opens are owner-only too.
 (fixed messages and rclone's exit code) and `llm.log`
 (llama-server stderr: load log, errors, request status lines from
 `127.0.0.1`; stdout goes to `/dev/null`). The app logs only event type,
-duration and error code, Caddy has no access-log directive, and llama-server
+duration and error code, Caddy has no access-log directive and its own
+messages lose client addresses in `../caddy/stderr-filter.awk`, and llama-server
 at its default verbosity logs no prompt or completion text (eval report §1;
 `run-llm.sh` never raises it) — so these files carry no conversation content
 and no client IPs (privacy constraint 3). They still live under the 0700 data dir and should be rotated

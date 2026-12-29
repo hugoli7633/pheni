@@ -8,14 +8,14 @@
   Caddyfile reads PHENI_HTTP_PORT / PHENI_HTTP_BIND / PHENI_DATA_DIR /
   PHENI_CADDY_ROOT / PHENI_APP_UPSTREAM / PHENI_COMMIT_SHA from it; the
   wrapper defaults PHENI_HTTP_BIND to 127.0.0.1 — loopback only, Funnel is
-  the only inbound door) and execs
+  the only inbound door unless PHENI_EDGE_DOMAIN is set) and execs
   "caddy run" with the Caddyfile adapter (flags in run-caddy.sh).
   __CADDY__ is passed through EnvironmentVariables.
 
   stdout goes to /dev/null (Caddy's own startup banner carries no request
   data, but there is no reason to keep it); stderr — Caddy's error output,
-  which holds no request bodies and no client IPs (no `log` directive in the
-  Caddyfile) — goes to the log file.
+  with no request bodies and no client IPs (no `log` directive in the
+  Caddyfile, and run-caddy.sh filters what is left) — goes to the log file.
 
   Placeholders rendered by install.sh: __REPO__, __DATA_DIR__, __CADDY__.
 -->

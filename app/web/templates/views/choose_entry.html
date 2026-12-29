@@ -25,4 +25,7 @@
   <p id="hint-feedback" class="hint">{{ t.start.feedback_hint }}</p>
 </form>
 <p class="guide-link"><a href="/?guide=1">{{ t.guide.link }}</a></p>
+{# Here and in the guide, not in the footer: the footer is also on the access
+   code page, which stays minimal, and htmx does not swap it afterwards. #}
+{% if site_urls %}<p class="hint other-site">{{ t.sites["save_" ~ site_urls.other_kind] }} <a href="{{ site_urls.other }}/" rel="noopener noreferrer">{{ site_urls.other }}</a></p>{% endif %}
 </div>

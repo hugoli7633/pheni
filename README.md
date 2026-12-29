@@ -14,7 +14,7 @@ anonymised summary that the member confirms before anything is kept.
 
 1. No identity: no login, no name/email. IPs exist only as an in-memory HMAC with a daily-rotating random salt.
 2. Raw conversation lives only in process memory and is wiped on end, idle timeout, max age and shutdown.
-3. Logs contain only event type, duration and error code. Access logs are off.
+3. Logs contain only event type, duration and error code. Access logs are off, and client addresses are removed from the reverse proxy's own messages.
 4. Only member-confirmed, anonymised summaries are kept, in plaintext with a fixed set of fields and the date (Japan time), in owner-only files (0600 in a 0700 folder) until they are moved to the representative's Google Drive. Raw conversation, unconfirmed drafts, text the local LLM has not anonymised, identity data and times of day are never written to disk. The server's disk is not encrypted as a whole: an administrator who can log in to it can read confirmed summaries, and members are told so. Feedback about the system (kind=feedback, owner decision 2026-12-16, [PROJECT_SPEC §1](PROJECT_SPEC.md)) is anonymised by the local LLM and, after the member is told it will be public and confirms, is published as a public GitHub issue (label `member-feedback`) containing only the confirmed anonymised text and its language.
 5. The chat service calls no external AI; its only egress is the configured local OpenAI-compatible endpoint. Exception ([PROJECT_SPEC §1](PROJECT_SPEC.md)): system feedback published as public GitHub issues is public and may be read by maintainers and coding AIs; the chat service still calls no external AI, and its only other egress is the GitHub API, used solely to publish these issues.
 6. Every page shows the deployed commit hash.
@@ -35,7 +35,7 @@ scripts/           dev_run.sh, model evaluation, privacy PR scope check
 prompts/           public per-state prompts
 config/            limits / categories / announcements tables
 cli/               representative's offline tools
-deploy/            caddy (no access log), macos, linux
+deploy/            caddy (no access log), macos, edge (self-hosted entry), linux
 tests/privacy/     privacy constraint tests (protected, see CLAUDE.md)
 tests/unit/        everything else
 docs/              handover and member-facing docs
@@ -96,6 +96,11 @@ Production runs `python -m app` behind Caddy over HTTPS with
 `PHENI_COOKIE_SECURE=1` (the default); it refuses to start without a
 configured access code
 (`PHENI_DATA_DIR/access_code.json`, see `docs/handover.md` §4.8).
+
+Members reach it through Tailscale Funnel and, optionally, through a self-hosted
+entry on an own domain: a small server that forwards TCP and cannot decrypt it
+([deploy/edge/README.md](deploy/edge/README.md)). TLS ends on the Mac mini either
+way.
 
 ### Web layer notes
 
@@ -282,7 +287,9 @@ uv run pytest tests/privacy      # privacy constraints
 PHENI_PRIVACY_STRICT=1 uv run pytest tests/privacy   # release gate: pending checks fail
 ```
 
-No test touches the network.
+No test touches the network. The tests of the reverse proxies run real binaries
+(`caddy`, `haproxy`, `pebble`, `pebble-challtestsrv`) from `PATH` and are skipped
+without them; with `PHENI_REQUIRE_PROXIES=1`, as in CI, a missing one fails.
 
 ### Pending privacy checks
 

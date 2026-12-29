@@ -23,7 +23,7 @@
    盐值哈希后保存，不写盘、不写日志。
 2. **不持久化原始对话。**对话只存在于进程内存或 tmpfs 中，会话结束或超时后立即销毁。
 3. **日志中不出现对话内容。**应用日志只记录事件类型、耗时、错误码。反向代理（Caddy）
-   关闭 access log，或关闭其中的 IP 和请求体字段。
+   关闭 access log，它自己的错误信息去掉客户端地址后才写进日志文件；自建入口服务器不输出日志。
 4. **只保存经本人确认的脱敏摘要。**意见的摘要以明文、限制访问的文件（目录 0700、文件
    0600）暂存在服务器上，之后上传到你的 Google Drive。原始对话、未确认的草稿、未经模型
    脱敏的文字、身份信息和具体时刻都不落盘。服务器没有整盘加密，能登录服务器的管理员
@@ -72,6 +72,9 @@
 - **Tailscale 账号**：需要被加入 tailnet（或拿到账号），Funnel 需要在
   admin console → Settings → Funnel 中开启。公开 URL 形如
   `https://<machine>.<tailnet>.ts.net`，用 `tailscale funnel status` 查看。
+- **自建入口**（启用了主网址时才有，见 4.12）：需要交接域名和 DNS 的账号、Google Cloud 项目，
+  以及入口服务器在 tailnet 里的机器。证书和 ACME 账号的私钥只在 Mac mini 的
+  `~/.local/share/pheni-tls`（0700），随机器一起交接，不要另外复制。
 
 ---
 
@@ -224,6 +227,9 @@ UV_CACHE_DIR=$HOME/.local/cache/uv      # optional: keep uv's cache under ~/.loc
 PHENI_COMMIT_SHA=                       # = git rev-parse HEAD of the deploy
 PHENI_RCLONE_REMOTE=gdrive:pheni-outbox # optional; this is the default
 PHENI_GITHUB_ISSUE_TOKEN=               # feedback -> public issue; fine-grained PAT, see docs/handover.md 4.10
+PHENI_EDGE_DOMAIN=                      # self-hosted entry; empty = off (deploy/edge/README.md)
+PHENI_PRIMARY_URL=                      # https://... shown on the pages; both or neither,
+PHENI_BACKUP_URL=                       #   and only once the self-hosted entry is in use
 EOF
 chmod 600 ~/.config/pheni/pheni.env
 ```
@@ -384,7 +390,8 @@ PHENI_LIMIT_RATE_SESSIONS_PER_IP_HASH_PER_DAY=100
 
 来源 IP 的取法：Funnel（tailscaled）把公网客户端 IP 写进 `X-Forwarded-For`，
 Caddy 只信任本机回环地址并在后面追加，app 只在直接对端是回环地址时才读这个头，
-取最右边一个不可信的地址。拿不到可用地址时（比如本机 curl，或 Funnel 用了
+取最右边一个不可信的地址。自建入口（4.12）的地址来自 HAProxy 的 PROXY 头，浏览器自带的
+`X-Forwarded-For` 会被删掉。拿不到可用地址时（比如本机 curl，或 Funnel 用了
 `--tcp` 模式）不做按 IP 的限制，只记事件 `guard.ip_unknown`。可信代理列表可用
 `PHENI_TRUSTED_PROXIES`（逗号分隔的 IP/CIDR）修改，默认 `127.0.0.0/8,::1/128`。
 细节和已验证 / 未验证的部分见 `deploy/macos/funnel.md`。
@@ -469,6 +476,21 @@ gh label create member-feedback --repo hugoli7633/pheni \
   `deploy/macos/run-upload.sh --now`，会把当天的也一起上传，并在终端显示 rclone 的错误原因。平时不要用，交给每日任务。
 - **从旧版本升级**（不用重跑 `install.sh`）：见 deploy/macos/README.md
   「Upgrading a running Mac to the daily upload」。
+
+### 4.12 自建入口（主网址）
+
+可选。设了 `PHENI_EDGE_DOMAIN` 才启用；Funnel 网址一直保留，作为备用。安装、换服务器、更新、
+被攻破时的切断步骤和回滚都在 `deploy/edge/README.md`，这里只列平时要知道的：
+
+- 入口服务器只转发加密后的数据，看得到社员的 IP、时间和流量，看不到内容，也不写日志。
+  Google Cloud 的 VPC 流量日志必须保持关闭。
+- 主网址打不开时，先试备用网址。备用网址正常，说明问题在域名、入口服务器、tailnet 或证书；
+  两个都不行，按第 6 节查 Mac mini。
+- `logs/caddy.log` 里有 `self-hosted entry is OFF: ...` 时，后面就是没有启用的原因；备用网址不受影响。
+- 证书由 Caddy 自动续期。每月看一次到期日（checklist §5）。DNS 的 CAA 记录写死了 ACME 账号，
+  换 Mac mini 或丢了 `pheni-tls` 目录时要重新登记账号并更新记录。
+- `PHENI_PRIMARY_URL` 和 `PHENI_BACKUP_URL` 决定页面是否写明两个网址和入口服务器的说明：
+  启用后再设，停用时一起删掉，然后重启 app。
 
 ---
 
