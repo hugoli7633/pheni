@@ -26,17 +26,18 @@ import traceback
 from collections.abc import Iterator
 
 import pytest
-from pyrage import x25519
 
 from app.logs import configure_logging
 from app.storage.submit_hook import StorageBackend, build_storage
 from app.task.submit import Submission
 from app.web.guard_hook import ALLOW
 
+from ._disk import identity  # noqa: F401 - fixture, also for other modules
 from ._flows import (
     JA_RAW1,
     JA_RAW2,
     NEEDLES,
+    STATIC_FORM_APP,
     STATIC_RAW,
     STATIC_SUMMARY,
     ZH_RAW1,
@@ -44,6 +45,7 @@ from ._flows import (
     Browser,
     FakeLLM,
     degraded_flow,
+    expect_text_given_back,
     expect_view,
     feedback_flow,
     leaked,
@@ -64,14 +66,6 @@ LINE_RE = re.compile(
     r"event=[a-z][a-z0-9_.]*(?: duration_ms=[0-9.]+)?(?: error_code=[A-Za-z][A-Za-z0-9_]*)?$"
 )
 HEADERS = {"X-Forwarded-For": IPV4, "X-Real-IP": IPV6}
-
-
-@pytest.fixture
-def identity(monkeypatch) -> x25519.Identity:
-    ident = x25519.Identity.generate()
-    monkeypatch.setenv("PHENI_AGE_RECIPIENTS", str(ident.to_public()))
-    monkeypatch.delenv("PHENI_DEV_FAKE_STORAGE", raising=False)
-    return ident
 
 
 class RawRecords(logging.Handler):
@@ -187,7 +181,7 @@ def _error_paths(b: Browser, lang: str) -> None:
 
 
 @pytest.mark.parametrize("lang", ["ja", "zh"])
-def test_chat_endpoints_log_no_content(tmp_path, identity, logs, capfd, lang):
+def test_chat_endpoints_log_no_content(tmp_path, identity, logs, capfd, lang):  # noqa: F811
     stream, raw = logs
     data_dir = tmp_path / "data"
     tickets: list[str] = []
@@ -205,18 +199,22 @@ def test_chat_endpoints_log_no_content(tmp_path, identity, logs, capfd, lang):
 
     # LLM degraded result, then LLM raising with content in the exception.
     with running_app(data_dir, FakeLLM(fail=["clarify"]), client_addr=addr) as b:
-        tickets.append(degraded_flow(b, lang))
-        b.start("opinion", lang)
-        b.post("/message", {"text": STATIC_RAW})
-        b.post("/form", {"summary": STATIC_SUMMARY + "z" * 1300, "category": "hours"})
-        expect_view(b, "static_form")
-        b.post("/abandon")
+        tickets += degraded_flow(b, lang)
+        if STATIC_FORM_APP:  # TRANSITION
+            b.start("opinion", lang)
+            b.post("/message", {"text": STATIC_RAW})
+            b.post("/form", {"summary": STATIC_SUMMARY + "z" * 1300, "category": "hours"})
+            expect_view(b, "static_form")
+            b.post("/abandon")
     with running_app(
         data_dir, FakeLLM(raise_with=f"model crashed on {STATIC_RAW}"), client_addr=addr
     ) as b:
         b.start("opinion", lang)
-        b.post("/message", {"text": STATIC_RAW})
-        expect_view(b, "static_form")
+        r = b.post("/message", {"text": STATIC_RAW})
+        if STATIC_FORM_APP:  # TRANSITION
+            expect_view(b, "static_form")
+        else:
+            expect_text_given_back(b, r, STATIC_RAW)
         b.post("/abandon")
 
     # Submit failure (content in the exception), then a successful retry;
@@ -229,8 +227,9 @@ def test_chat_endpoints_log_no_content(tmp_path, identity, logs, capfd, lang):
         close=real.close,
     )
     with running_app(data_dir, FakeLLM(), client_addr=addr, storage=storage) as b:
-        b.start("feedback", lang)
-        b.post("/message", {"text": JA_RAW1 if lang == "ja" else ZH_RAW1})
+        b.start("opinion", lang)
+        for text in (JA_RAW1, JA_RAW2) if lang == "ja" else (ZH_RAW1, ZH_RAW2):
+            b.post("/message", {"text": text})
         b.post("/confirm", {"action": "confirm"})
         expect_view(b, "confirm_summary")  # error shown, member can retry
         b.post("/confirm", {"action": "confirm"})
@@ -260,7 +259,8 @@ def test_chat_endpoints_log_no_content(tmp_path, identity, logs, capfd, lang):
         "error_code=WEB_CROSS_SITE",
         "error_code=TASK_INPUT_TOO_LONG",
         "error_code=WEB_TOO_LARGE",
-        "event=task.degraded error_code=LLM_TIMEOUT",
+        # TRANSITION: the event is named after what the app does then.
+        f"event=task.{'degraded' if STATIC_FORM_APP else 'llm_unavailable'} error_code=LLM_TIMEOUT",
         "event=task.llm_exception error_code=RuntimeError",
         "event=task.submit_failed error_code=RuntimeError",
         "event=task.status_failed error_code=LookupError",

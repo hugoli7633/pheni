@@ -1,11 +1,11 @@
 """System feedback becomes a public GitHub issue (owner decision 2026-12-16).
 
 Feedback about the system (kind=feedback) that the local LLM anonymised and
-the member confirmed is no longer age-encrypted: it is published as an issue
-in the project's public repository. What must still hold:
+the member confirmed is published as an issue in the project's public
+repository. What must still hold:
 
 1. The member is told, on the confirm page and before the submit button, in
-   ja and zh: not encrypted, published as a public GitHub issue, read by
+   ja and zh: published as a GitHub issue that anyone can read, read by
    maintainers and AI, must not identify anyone. The guide says so too.
 2. The issue carries only the confirmed text and its language: fixed title
    with a JST date, label member-feedback; no ticket, IP, session, time of
@@ -14,7 +14,7 @@ in the project's public repository. What must still hold:
    GH-1, owner/repo#1, links) or break out of its code block.
 4. Without a token or with GitHub failing, nothing is lost and the member
    sees no error; the queue holds only {"lang", "text"} with 0600.
-5. Member-written (degraded) feedback is not published; opinions never are.
+5. Feedback that no model anonymised is not published; opinions never are.
 6. The token never reaches a log line, stdout/stderr, a page, a repr or an
    exception message. Logs stay event / duration / error code.
 
@@ -36,13 +36,13 @@ from typing import Any
 import httpx
 import pytest
 from pydantic import BaseModel
-from pyrage import x25519
 
 from app.llm import LLMResult
 from app.logs import configure_logging
 from app.storage import feedback_issues, github_issues
 from app.storage.submit_hook import StorageBackend, build_storage
 
+from ._disk import identity  # noqa: F401 - fixture
 from ._flows import (
     FB_RAW,
     FB_SUMMARY,
@@ -78,22 +78,18 @@ LINE_RE = re.compile(
 
 # What the member is told before submitting, per language.
 NOTICE_WORDS = {
-    "ja": ("暗号化されません", "GitHub", "issue", "メンテナー", "AI", "特定できる"),
-    "zh": ("不会加密", "GitHub", "issue", "维护者", "AI", "识别"),
+    "ja": ("誰でも読める", "GitHub", "issue", "メンテナー", "AI", "特定できる"),
+    "zh": ("任何人都能看到", "GitHub", "issue", "维护者", "AI", "识别"),
 }
 GUIDE_WORDS = {
-    "ja": ("暗号化されません", "GitHub", "issue", "メンテナー", "AI"),
-    "zh": ("不加密", "GitHub", "issue", "维护者", "AI"),
+    "ja": ("誰でも読める", "GitHub", "issue", "メンテナー", "AI"),
+    "zh": ("任何人都能看到", "GitHub", "issue", "维护者", "AI"),
 }
 
 
-@pytest.fixture
-def identity(monkeypatch) -> x25519.Identity:
-    ident = x25519.Identity.generate()
-    monkeypatch.setenv("PHENI_AGE_RECIPIENTS", str(ident.to_public()))
-    monkeypatch.delenv("PHENI_DEV_FAKE_STORAGE", raising=False)
+@pytest.fixture(autouse=True)
+def no_token(monkeypatch) -> None:
     monkeypatch.delenv("PHENI_GITHUB_ISSUE_TOKEN", raising=False)
-    return ident
 
 
 @pytest.fixture(autouse=True)
@@ -183,7 +179,7 @@ def _notice_before_button(html: str) -> str:
 
 
 @pytest.mark.parametrize("lang", ["ja", "zh"])
-def test_confirm_page_says_feedback_is_public_before_the_button(tmp_path, identity, lang):
+def test_confirm_page_says_feedback_is_public_before_the_button(tmp_path, identity, lang):  # noqa: F811
     with running_app(tmp_path / "data", FakeLLM()) as b:
         b.start("feedback", lang)
         b.post("/message", {"text": FB_RAW})
@@ -191,7 +187,7 @@ def test_confirm_page_says_feedback_is_public_before_the_button(tmp_path, identi
         notice = _notice_before_button(b.last)
         for word in NOTICE_WORDS[lang]:
             assert word in notice, f"{lang} notice does not say {word!r}"
-        # Opinions: no such notice (they stay encrypted).
+        # Opinions: no such notice (they are never published).
         b.post("/abandon")
         b.start("opinion", lang)
         b.post("/message", {"text": "x pvmark-op"})
@@ -201,7 +197,7 @@ def test_confirm_page_says_feedback_is_public_before_the_button(tmp_path, identi
 
 
 @pytest.mark.parametrize("lang", ["ja", "zh"])
-def test_guide_explains_public_feedback(tmp_path, identity, lang):
+def test_guide_explains_public_feedback(tmp_path, identity, lang):  # noqa: F811
     with running_app(tmp_path / "data", FakeLLM()) as b:
         b.c.cookies.set("pheni_lang", lang)
         b.get("/?guide=1")
@@ -213,7 +209,7 @@ def test_guide_explains_public_feedback(tmp_path, identity, lang):
 # ---------------------------------------------------------------- 2. issue content
 
 
-def test_issue_holds_only_the_confirmed_text_and_language(tmp_path, identity, logs):
+def test_issue_holds_only_the_confirmed_text_and_language(tmp_path, identity, logs):  # noqa: F811
     data_dir = tmp_path / "data"
     github = GitHubMock()
     tickets: list[str] = []
@@ -227,13 +223,14 @@ def test_issue_holds_only_the_confirmed_text_and_language(tmp_path, identity, lo
         assert github.requests == [], "published right at confirmation (timing link)"
         result = _drain(b)
     with running_app(data_dir, FakeLLM(fail=["clarify", "anonymize"])) as b:
-        tickets.append(degraded_flow(b))
-        tickets.append(degraded_feedback_flow(b))
+        tickets += degraded_flow(b)
+        tickets += degraded_feedback_flow(b)
 
     assert result.published == 2 and queued_feedback(data_dir) == []
     today = datetime.now(JST).date().isoformat()
     payloads = github.payloads()
-    assert [p["body"].split("\n", 1)[0] for p in payloads] == [
+    # In any order: the queue keeps no time of day to sort one day's items by.
+    assert sorted(p["body"].split("\n", 1)[0] for p in payloads) == [
         "Language: ja (日本語)",
         "Language: zh (中文)",
     ]
@@ -278,7 +275,7 @@ class InjectionLLM:
         )
 
 
-def test_issue_text_cannot_ping_reference_link_or_break_out(tmp_path, identity):
+def test_issue_text_cannot_ping_reference_link_or_break_out(tmp_path, identity):  # noqa: F811
     data_dir = tmp_path / "data"
     github = GitHubMock()
     with running_app(data_dir, InjectionLLM(), storage=_storage(data_dir, github)) as b:
@@ -315,7 +312,7 @@ def test_issue_text_cannot_ping_reference_link_or_break_out(tmp_path, identity):
     [None, GitHubMock(status=401), GitHubMock(status=503), GitHubMock(error=httpx.ConnectError)],
     ids=["no_token", "http_401", "http_503", "network"],
 )
-def test_without_github_feedback_waits_in_the_queue(tmp_path, identity, logs, github):
+def test_without_github_feedback_waits_in_the_queue(tmp_path, identity, logs, github):  # noqa: F811
     data_dir = tmp_path / "data"
     with running_app(data_dir, FakeLLM(), storage=_storage(data_dir, github)) as b:
         feedback_flow(b, "ja")  # the member sees the normal "received" page
@@ -343,7 +340,7 @@ def test_without_github_feedback_waits_in_the_queue(tmp_path, identity, logs, gi
 # ---------------------------------------------------------------- 5. not published
 
 
-def test_opinions_and_degraded_feedback_never_reach_github(tmp_path, identity):
+def test_opinions_and_degraded_feedback_never_reach_github(tmp_path, identity):  # noqa: F811
     data_dir = tmp_path / "data"
     github = GitHubMock()
     storage = _storage(data_dir, github)
@@ -363,7 +360,7 @@ def test_opinions_and_degraded_feedback_never_reach_github(tmp_path, identity):
 # ---------------------------------------------------------------- 6. token secrecy
 
 
-def test_token_never_logged_shown_or_in_errors(tmp_path, identity, monkeypatch, logs, capfd):
+def test_token_never_logged_shown_or_in_errors(tmp_path, identity, monkeypatch, logs, capfd):  # noqa: F811
     data_dir = tmp_path / "data"
     monkeypatch.setenv("PHENI_GITHUB_ISSUE_TOKEN", TOKEN)
     from app.config import load_settings

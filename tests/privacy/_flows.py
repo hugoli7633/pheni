@@ -1,7 +1,7 @@
 """End-to-end flow helpers for privacy tests (PROTECTED: see CLAUDE.md).
 
 Drives the real web app (TestClient) with a scripted fake LLM and, unless a
-test passes its own, the real age storage in a temporary data dir. Nothing
+test passes its own, the real storage in a temporary data dir. Nothing
 here talks to the network. Every piece of member-written text and every LLM
 summary carries a distinctive marker so a leak is easy to spot in bytes,
 logs and object graphs.
@@ -10,6 +10,7 @@ logs and object graphs.
 from __future__ import annotations
 
 import contextlib
+import html
 import json
 import re
 from collections.abc import Iterator, Sequence
@@ -21,6 +22,7 @@ from pydantic import BaseModel
 
 from app.config import Settings, load_settings
 from app.llm import LLMErrorCode, LLMResult
+from app.task import View
 from app.task.session_store import InMemorySessionStore
 from app.web.main import create_app
 
@@ -35,10 +37,12 @@ ZH_RAW2 = "从上个月开始，几乎每周都有 pvmark-zh-raw2"
 ZH_NOTE = "请再写短一点 pvmark-zh-note"
 FB_RAW = "ボタンが小さくて押しにくい pvmark-fb-raw"
 STATIC_RAW = "倉庫の暖房が壊れたまま pvmark-static-raw"
-# Written by the member into the degraded static form: it is the summary.
+# Written by the member into the hand-written form of older versions
+# (TRANSITION: STATIC_FORM_APP). No model anonymised it, so an app without that
+# form must never save it.
 STATIC_SUMMARY = "職場の暖房設備が故障している。pvsum-static"
 
-# LLM output. Only allowed on disk inside age ciphertext.
+# LLM output. On disk only as a confirmed item (see _disk.py).
 JA_QUESTION = "どのくらいの頻度で起きていますか？ pvq-ja"
 ZH_QUESTION = "这种情况大概多久发生一次？ pvq-zh"
 JA_SUMMARY = "ある部署で、上司から定期的に残業を求められている。pvsum-ja-1"
@@ -46,17 +50,23 @@ JA_SUMMARY2 = "ある部署で残業の強要がある。pvsum-ja-2"
 ZH_SUMMARY = "某部门的上司经常要求员工加班。pvsum-zh-1"
 ZH_SUMMARY2 = "某部门存在被要求加班的情况。pvsum-zh-2"
 FB_SUMMARY = "画面のボタンが押しにくいという意見。pvsum-fb"
-# Feedback written by the member into the degraded static form (no LLM
-# anonymisation): it keeps the encrypted path, it is never published.
+# The same for feedback: never published, and never saved without that form.
 DFB_SUMMARY = "文字が小さくて読みにくい。pvsum-dfb"
 
 # Feedback about the system (LLM-anonymised and confirmed) is published as a
 # public GitHub issue (owner decision 2026-12-16). Until it is published it
-# waits in this queue under the data dir as {"lang", "text"}: the only plaintext a privacy
-# test allows on disk, and only FB_SUMMARY in it.
+# waits in this queue under the data dir as {"lang", "text"}, with only
+# FB_SUMMARY in it.
 FEEDBACK_QUEUE_DIR = "feedback-issues"
 
 MEMBER_TEXTS = (JA_RAW1, JA_RAW2, JA_NOTE, ZH_RAW1, ZH_RAW2, ZH_NOTE, FB_RAW, STATIC_RAW)
+# TRANSITION: does this app still have the hand-written form? Decided by the
+# code, so every flow below knows exactly which behaviour to demand.
+STATIC_FORM_APP = "static_form" in {v.value for v in View}
+# What a member may confirm without a model: something with that form, nothing
+# without it.
+HANDWRITTEN = (STATIC_SUMMARY, DFB_SUMMARY) if STATIC_FORM_APP else ()
+
 SUMMARIES = (
     JA_SUMMARY,
     JA_SUMMARY2,
@@ -210,7 +220,7 @@ def running_app(
     raise_server_exceptions: bool = True,
     **create_kw: Any,
 ) -> Iterator[Browser]:
-    """The real app (real storage from PHENI_AGE_RECIPIENTS unless ``storage=``)."""
+    """The real app (real storage unless ``storage=``)."""
     settings = settings or settings_for(data_dir)
     store = None
     if clock is not None:
@@ -289,8 +299,44 @@ def feedback_flow(b: Browser, lang: str = "ja") -> None:
     assert TICKET_RE.search(b.last) is None, "public feedback must not issue a ticket"
 
 
-def degraded_feedback_flow(b: Browser, lang: str = "ja") -> str:
-    """Needs an LLM that fails: member-written feedback stays encrypted."""
+READONLY_RE = re.compile(r"<textarea[^>]*\sreadonly[^>]*>(.*?)</textarea>", re.DOTALL)
+
+
+def expect_text_given_back(b: Browser, r: Any, typed: str) -> None:
+    """The model is not available: this one response says so and holds what
+    the member typed, to copy; the next page does not have it any more."""
+    expect_view(b, "unavailable")
+    assert r.headers["cache-control"] == "no-store"
+    given = [html.unescape(t).strip() for t in READONLY_RE.findall(r.text)]
+    assert given == [typed], "the member's text was not given back"
+    assert typed not in "".join(f"{k}: {v}" for k, v in r.headers.items())
+    b.get("/")
+    assert typed not in b.last, "the text is still there on the next page"
+
+
+def _paused_flow(b: Browser, entry: str, lang: str, typed: str, handwritten: str) -> None:
+    b.start(entry, lang)
+    expect_view(b, "describe")
+    r = b.post("/message", {"text": typed})
+    expect_text_given_back(b, r, typed)
+    # No way around the model: the old form is gone, and there is nothing
+    # that could be confirmed.
+    csrf = b.csrf or ""
+    form = {"summary": handwritten, "category": "hours", "csrf": csrf}
+    assert b.c.post("/form", data=form).status_code in (404, 405)
+    r = b.c.post("/confirm", data={"action": "confirm", **form})
+    assert TICKET_RE.search(r.text) is None and 'data-view="feedback_sent"' not in r.text
+    b.get("/")
+    b.post("/abandon")
+    expect_view(b, "ended")
+
+
+def degraded_feedback_flow(b: Browser, lang: str = "ja") -> list[str]:
+    """Feedback while the LLM fails. Returns the tickets issued: none, except
+    (TRANSITION) by an app with the hand-written form."""
+    if not STATIC_FORM_APP:
+        _paused_flow(b, "feedback", lang, FB_RAW, DFB_SUMMARY)
+        return []
     b.start("feedback", lang)
     b.post("/message", {"text": FB_RAW})
     expect_view(b, "static_form")
@@ -299,7 +345,7 @@ def degraded_feedback_flow(b: Browser, lang: str = "ja") -> str:
     assert 'id="public-notice"' not in b.last
     b.post("/confirm", {"action": "confirm"})
     expect_view(b, "ticket_issued")
-    return ticket_of(b.last)
+    return [ticket_of(b.last)]
 
 
 def queued_feedback(data_dir: Path) -> list[dict[str, Any]]:
@@ -310,8 +356,11 @@ def queued_feedback(data_dir: Path) -> list[dict[str, Any]]:
     ]
 
 
-def degraded_flow(b: Browser, lang: str = "ja") -> str:
-    """Needs an LLM that fails (or none): the member writes the summary."""
+def degraded_flow(b: Browser, lang: str = "ja") -> list[str]:
+    """An opinion while the LLM fails. Returns the tickets issued, see above."""
+    if not STATIC_FORM_APP:
+        _paused_flow(b, "opinion", lang, STATIC_RAW, STATIC_SUMMARY)
+        return []
     b.start("opinion", lang)
     b.post("/message", {"text": STATIC_RAW})
     expect_view(b, "static_form")
@@ -319,7 +368,7 @@ def degraded_flow(b: Browser, lang: str = "ja") -> str:
     expect_view(b, "confirm_summary")
     b.post("/confirm", {"action": "confirm"})
     expect_view(b, "ticket_issued")
-    return ticket_of(b.last)
+    return [ticket_of(b.last)]
 
 
 def status_lookup(b: Browser, ticket: str, lang: str = "ja") -> None:

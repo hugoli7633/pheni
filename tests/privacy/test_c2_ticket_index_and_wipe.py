@@ -16,22 +16,27 @@ from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
-from pyrage import x25519
 
 from app.storage.tickets import VALID_STATUSES, TicketIndex
 
+from ._disk import Identity, identity, saved_items  # noqa: F401 - fixture
 from ._flows import (
     CSRF_RE,
     FB_SUMMARY,
     FEEDBACK_QUEUE_DIR,
+    HANDWRITTEN,
     JA_NOTE,
     JA_RAW1,
     JA_RAW2,
+    JA_SUMMARY2,
     NEEDLES,
+    STATIC_FORM_APP,
+    ZH_SUMMARY2,
     Browser,
     FakeClock,
     FakeLLM,
     degraded_flow,
+    expect_text_given_back,
     expect_view,
     feedback_flow,
     files_under,
@@ -49,14 +54,6 @@ TICKET_DB = "tickets.sqlite3"
 INDEX_COLUMNS = {"ticket_hash", "status", "updated_at"}
 
 
-@pytest.fixture
-def identity(monkeypatch) -> x25519.Identity:
-    ident = x25519.Identity.generate()
-    monkeypatch.setenv("PHENI_AGE_RECIPIENTS", str(ident.to_public()))
-    monkeypatch.delenv("PHENI_DEV_FAKE_STORAGE", raising=False)
-    return ident
-
-
 # ---------------------------------------------------------------- ticket index
 
 
@@ -65,7 +62,7 @@ def _ticket_forms(ticket: str) -> list[str]:
     return [ticket, bare, ticket.lower(), bare.lower()]
 
 
-def test_ticket_index_has_no_content_columns(tmp_path, identity):
+def test_ticket_index_has_no_content_columns(tmp_path, identity: Identity):  # noqa: F811
     data_dir = tmp_path / "data"
     tickets: list[str] = []
     with running_app(data_dir, FakeLLM()) as b:
@@ -79,7 +76,7 @@ def test_ticket_index_has_no_content_columns(tmp_path, identity):
             assert "受付済み" in b.last
         status_lookup(b, "ZZZZ-ZZZZ-ZZZZ")
     with running_app(data_dir, FakeLLM(fail=["clarify"])) as b:
-        tickets.append(degraded_flow(b))
+        tickets += degraded_flow(b)
 
     # The representative's offline tool later updates a status.
     index = TicketIndex(data_dir / TICKET_DB)
@@ -113,7 +110,7 @@ def test_ticket_index_has_no_content_columns(tmp_path, identity):
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", updated_at), f"not date-only: {updated_at!r}"
         date.fromisoformat(updated_at)
     assert sorted(r[1] for r in rows) == sorted(["discussing"] + ["received"] * (len(tickets) - 1))
-    assert len(tickets) == 3
+    assert len(tickets) == (3 if STATIC_FORM_APP else 2)
 
     # Raw bytes of the database (and any journal next to it): no ticket id in
     # any typed form, no conversation content.
@@ -130,9 +127,13 @@ def test_ticket_index_has_no_content_columns(tmp_path, identity):
     for p in files_under(data_dir):
         assert (
             p == db
-            or (p.parent == data_dir / "outbox" and p.suffix == ".age")
+            or p.parent == data_dir / "outbox"
             or (p.parent == data_dir / FEEDBACK_QUEUE_DIR and p.suffix == ".json")
         ), p
+    # Every outbox file is a checked item: one per ticket, confirmed text only.
+    confirmed = (JA_SUMMARY2, ZH_SUMMARY2, *HANDWRITTEN)
+    items = saved_items(data_dir, identity, confirmed)
+    assert sorted(i["ticket"] for i in items) == sorted(tickets)
     assert queued_feedback(data_dir) == [{"lang": "zh", "text": FB_SUMMARY}]
 
 
@@ -168,7 +169,7 @@ END_PATHS = [
     "abandon_route",
     "abandon_mid_intake",
     "replaced_by_new_start",
-    "degraded_confirm",
+    "llm_failure",
     "idle_timeout",
     "max_age",
     "background_sweep",
@@ -177,7 +178,7 @@ END_PATHS = [
 
 
 @pytest.mark.parametrize("path", END_PATHS)
-def test_state_machine_end_wipes_session(tmp_path, identity, path):
+def test_state_machine_end_wipes_session(tmp_path, identity, path):  # noqa: F811
     clock = FakeClock()
     settings = settings_for(
         tmp_path / "data",
@@ -185,7 +186,7 @@ def test_state_machine_end_wipes_session(tmp_path, identity, path):
         PHENI_SESSION_MAX_AGE_S="100",
         PHENI_SESSION_SWEEP_INTERVAL_S="0.01",
     )
-    llm = FakeLLM(fail=["clarify"]) if path == "degraded_confirm" else FakeLLM()
+    llm = FakeLLM()
     cm = running_app(tmp_path / "data", llm, clock=clock, settings=settings)
     b = cm.__enter__()
     exited = False
@@ -196,12 +197,22 @@ def test_state_machine_end_wipes_session(tmp_path, identity, path):
             b.start("opinion")
             b.post("/message", {"text": JA_RAW1})
             expect_view(b, "answer_question")
-        elif path == "degraded_confirm":
+        elif path == "llm_failure":
+            # The model fails on the second message of a live conversation.
             b.start("opinion")
             b.post("/message", {"text": JA_RAW1})
-            expect_view(b, "static_form")
-            b.post("/form", {"summary": "要約 pvsum-wipe", "category": "hours"})
-            expect_view(b, "confirm_summary")
+            expect_view(b, "answer_question")
+            llm.fail = {"clarify", "categorize", "anonymize"}
+            r = b.post("/message", {"text": JA_RAW2})
+            if STATIC_FORM_APP:  # TRANSITION
+                expect_view(b, "static_form")
+                b.post("/form", {"summary": "要約 pvsum-wipe", "category": "hours"})
+                expect_view(b, "confirm_summary")
+            else:
+                expect_text_given_back(b, r, JA_RAW2)
+                # Not kept: neither in the session nor anywhere behind it.
+                for text in deep_strings((store, app.state.engine)):
+                    assert not leaked(text, (JA_RAW2, "pvmark-ja-raw2"))
         else:
             _reach_confirm(b)
 
@@ -211,16 +222,16 @@ def test_state_machine_end_wipes_session(tmp_path, identity, path):
         assert task_state is not None
         # Positive control: content is there before the end.
         assert _content_in(session), "expected member text in the live session"
-        if path != "abandon_mid_intake":
+        if path != "abandon_mid_intake" and (path != "llm_failure" or STATIC_FORM_APP):
             assert _content_in(task_state), "expected the summary in the live TaskState"
 
-        if path in ("confirm", "degraded_confirm"):
+        if path == "confirm" or (path == "llm_failure" and STATIC_FORM_APP):
             b.post("/confirm", {"action": "confirm"})
             expect_view(b, "ticket_issued")
         elif path == "abandon_button":
             b.post("/confirm", {"action": "abandon"})
             expect_view(b, "ended")
-        elif path in ("abandon_route", "abandon_mid_intake"):
+        elif path in ("abandon_route", "abandon_mid_intake", "llm_failure"):
             b.post("/abandon")
             expect_view(b, "ended")
         elif path == "replaced_by_new_start":

@@ -41,13 +41,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pyrage import x25519
 
 from app.guard.access_code import ACCESS_FILE, main, normalize_code
 from app.guard.chain import GuardChain, build_guard
 from app.guard.limits import AccessCodeLimits, GuardLimits, RateLimits
 from app.logs import configure_logging
 from app.web.security import SESSION_COOKIE
+from tests.privacy._disk import Identity
 from tests.privacy._flows import (
     JA_RAW1,
     JA_RAW2,
@@ -170,8 +170,7 @@ def gated_app(
     if set_code:
         assert cli_set(monkeypatch, data_dir, CODE) == 0
     if real_storage:
-        monkeypatch.setenv("PHENI_AGE_RECIPIENTS", str(x25519.Identity.generate().to_public()))
-        monkeypatch.delenv("PHENI_DEV_FAKE_STORAGE", raising=False)
+        Identity().configure(monkeypatch)
         settings = settings_for(data_dir)
     else:
         settings = settings_for(data_dir, PHENI_DEV_FAKE_STORAGE="1")

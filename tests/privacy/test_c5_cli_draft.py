@@ -19,6 +19,7 @@ refused and recorded, so nothing here can reach the internet.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
@@ -40,12 +41,14 @@ from ._util import REPO_ROOT, app_python_files, imported_modules, rel
 API_URL = "https://api.anthropic.com/v1/messages"
 KEY = "sk-ant-api03-PRIVACYTEST-Zq7Xw2Lp9Vt4Rk8Nm3Hs6Jd1Fg5"
 T_THEMED, T_DEGRADED, T_UNASSIGNED = "ABCD-EFGH-JKMN", "2345-6789-PQRS", "TUVW-XYZ2-3456"
-# Text that only the raw report holds (per-summary listings, degraded data).
+# Text that only the raw report holds (per-summary listings).
 RAW_ONLY = ("未分類の個別摘要テキスト", "降級した社員直筆の摘要テキスト")
 THEME_TITLE, THEME_DESC = "残業代の計算", "残業代の計算方法が分かりにくいという意見。"
 
 
 def _report(*, fallback: bool) -> str:
+    # TRANSITION: "degraded" (hand-written summaries of older versions) in the
+    # records, the group and the stats; ignored by a version without them.
     records = [
         {"ticket": T_THEMED, "summary": "x", "degraded": False, "date": "2026-11-02"},
         {"ticket": T_DEGRADED, "summary": RAW_ONLY[1], "degraded": True, "date": "2026-11-10"},
@@ -54,13 +57,15 @@ def _report(*, fallback: bool) -> str:
     theme = summarize_mod.Theme(
         title=THEME_TITLE, description=THEME_DESC, count=2, ticket_ids=[T_THEMED, T_DEGRADED]
     )
+    group_fields = {f.name for f in dataclasses.fields(summarize_mod.CategoryGroup)}
+    old = {"degraded_tickets": [T_DEGRADED]} if "degraded_tickets" in group_fields else {}
     group = summarize_mod.CategoryGroup(
         category_id="pay",
         label="賃金",
         records=records,
         themes=None if fallback else [theme],
         unassigned=[] if fallback else [records[2]],
-        degraded_tickets=[T_DEGRADED],
+        **old,
     )
     stats = {
         "total": 3,
