@@ -8,11 +8,11 @@
 ## 1. 这个系统是什么
 
 フェニ酱是一个「意见收集助理」：社员匿名访问网页，和一个有明确任务的 AI 对话，
-把意见经过追问、分类、脱敏、本人确认后，保存为一条加密摘要，并得到一个随机票号。
+把意见经过追问、分类、脱敏、本人确认后，保存为一条脱敏摘要，并得到一个随机票号。
 它不是通用聊天机器人：不做判断、不做承诺、不代表任何人发言；离题的使用会被礼貌拒绝。
 
 你的日常工具是一个命令行程序 `pheni`，运行在你自己的电脑上（不在服务器上），
-用来解密、汇总、更新票号状态和生成每月公开报告。
+用来汇总、起草、更新票号状态和生成每月公开报告。
 
 ### 隐私承诺（PROJECT_SPEC 第 1 节，不可削弱）
 
@@ -24,15 +24,17 @@
 2. **不持久化原始对话。**对话只存在于进程内存或 tmpfs 中，会话结束或超时后立即销毁。
 3. **日志中不出现对话内容。**应用日志只记录事件类型、耗时、错误码。反向代理（Caddy）
    关闭 access log，或关闭其中的 IP 和请求体字段。
-4. **只保存经本人确认的脱敏摘要。**用 age 公钥加密后再落盘或上传。服务器上只放公钥，
-   私钥离线保管，因此服务器即使被攻破也解不开数据。
+4. **只保存经本人确认的脱敏摘要。**意见的摘要以明文、限制访问的文件（目录 0700、文件
+   0600）暂存在服务器上，之后上传到你的 Google Drive。原始对话、未确认的草稿、未经模型
+   脱敏的文字、身份信息和具体时刻都不落盘。服务器没有整盘加密，能登录服务器的管理员
+   可以读到已确认的摘要，社员说明里也如实写了这一点。
 5. **外部 AI 只接触脱敏汇总。**比如 Claude，且只在代表本人的离线工具链中使用，
    聊天服务本身不调用任何外部 AI。
 6. **可核实。**代码、提示词、规则全部公开在 GitHub。页面上显示当前部署的 commit hash。
 
-**例外（2026-12-16 所有者决定）**：「对本系统的反馈」经本地 LLM 脱敏、社员在确认页
-被明确告知「不加密、会公开」并确认后，作为公开 GitHub issue 发布（见 4.10 和
-`docs/feedback-flow.md`）。降级反馈和所有意见仍然 age 加密。
+「对本系统的反馈」（2026-12-16 所有者决定）经本地 LLM 脱敏、社员在确认页被明确告知
+会公开并确认后，作为公开 GitHub issue 发布（见 4.10 和 `docs/feedback-flow.md`）。
+意见永远不会发布到 GitHub。
 
 ---
 
@@ -40,28 +42,16 @@
 
 上任代表移交时，逐项确认：
 
-### 2.1 age 私钥（最重要）
+### 2.1 已确认的意见（最重要）
 
-服务器上只有公钥（`PHENI_AGE_RECIPIENTS=age1...`，在 `~/.config/pheni/pheni.env`），
-私钥离线保管（密码管理器 / 纸张 / 加密 U 盘），文件权限 0600。两种移交方式：
+意见的摘要是明文，能打开这些文件的人就能读到，所以要交接的是访问权限：
 
-- **方式 A：当面移交私钥。**私钥文件只在你自己的电脑上使用，永远不要放上服务器
-  （wrapper 脚本会拒绝含有 `AGE-SECRET-KEY` 的 env 文件启动）。
-- **方式 B：重新生成密钥对并替换服务器上的公钥。**在 `~/.config/pheni/pheni.env`
-  中更新 `PHENI_AGE_RECIPIENTS` 为新公钥（可以新旧公钥并存，逗号分隔），然后重启
-  服务。注意：旧公钥加密的历史 `.age` 文件用新私钥解不开，反之亦然。
-
-验证服务器上没有泄漏私钥（见 `deploy/macos/checklist.md` §3）：
-
-```sh
-grep -ri 'AGE-SECRET-KEY' ~/.config/pheni/ || echo "clean"
-```
-
-本地开发用的临时密钥对可以用 `scripts/dev_keygen.py` 生成，但**不要**用于真实数据：
-
-```sh
-eval "$(uv run python scripts/dev_keygen.py)"
-```
+- **Google Drive**：摘要在代表个人账户的 `pheni-outbox` 文件夹里。上任按 PROJECT_SPEC 第 6 节
+  在任期结束时删除自己账户里的数据；还没处理完的意见怎么交接，由两任代表当面商定。
+- **rclone 授权**：Mac mini 上的 `gdrive` 远端登录的是上任的 Google 账户，要改成你自己的
+  （deploy/macos/README.md「One-time rclone setup」），否则新意见仍会传到上任那里。
+- **上任电脑上的副本**：`~/pheni-work` 里同步下来的意见和报告要删除。
+- 能登录 Mac mini 的账户都能读到还没上传的摘要：只留必要的账户，并更换登录密码。
 
 ### 2.2 GitHub 仓库权限
 
@@ -76,7 +66,7 @@ eval "$(uv run python scripts/dev_keygen.py)"
 
 - **Mac mini**（家里的服务器，PROJECT_SPEC §9）：需要登录密码 / SSH 访问。
   上面跑着四个 per-user LaunchAgent：`com.pheni.llm`（本地模型 llama-server）、
-  `com.pheni.app`、`com.pheni.caddy`，以及 `com.pheni.upload`（每天凌晨 4 点用 rclone 把 `outbox/*.age` 密文移到你的
+  `com.pheni.app`、`com.pheni.caddy`，以及 `com.pheni.upload`（每天凌晨 4 点用 rclone 把 `outbox/*.json` 移到你的
   Google Drive `gdrive:pheni-outbox`；上传失败的文件留在 outbox 里重试，见 4.11 和
   deploy/macos/README.md「Outbox upload」）。你自己电脑上另配一个 rclone 拉取。
 - **Tailscale 账号**：需要被加入 tailnet（或拿到账号），Funnel 需要在
@@ -87,7 +77,7 @@ eval "$(uv run python scripts/dev_keygen.py)"
 
 ## 3. 日常运转（每月）
 
-第 1–3 步（解密、汇总、起草）在**你自己的电脑**上运行（不在 Mac mini 上）。
+第 1–3 步（同步、汇总、起草）在**你自己的电脑**上运行（不在 Mac mini 上）。
 第 4、5 步（票号、发布）直接读写聊天服务的 `tickets.sqlite3`，它只在 Mac mini
 的 `$PHENI_DATA_DIR`（`~/.local/share/pheni`）下，所以要登录到 mini 上运行；
 普通终端不会加载 `~/.config/pheni/pheni.env`，给这两步的命令加
@@ -95,48 +85,38 @@ eval "$(uv run python scripts/dev_keygen.py)"
 那会把 GitHub token 等配置导出给之后运行的所有程序）。都在仓库目录中执行，
 用 `uv run pheni ...` 或直接使用已安装的 `pheni`。
 
-### 第 1 步：解密
+### 第 1 步：同步
 
-服务器只写加密文件到 `{$PHENI_DATA_DIR}/outbox/*.age`，由 Mac mini 上的
+服务器把已确认的意见写到 `$PHENI_DATA_DIR/outbox/*.json`，由 Mac mini 上的
 `com.pheni.upload` 每天凌晨 4 点上传一次到你的 Google Drive（`gdrive:pheni-outbox`），
-所以你最多晚一天看到新意见（见 4.11）。先用你自己配置的 rclone
-把密文同步到本地（`pheni decrypt` 不会调用 rclone）。工作目录放在**仓库之外**（下面用
-`~/pheni-work`）；`pheni decrypt` 拒绝把明文写进 git 工作区：
+所以你在提交的次日看到新意见（见 4.11）。用你自己配置的 rclone 同步到本地
+（`pheni` 命令不会调用 rclone）。这些文件是明文，工作目录要放在**仓库之外**，并且只有
+你自己能读：
 
 ```sh
-# 1. 同步（你自己的 rclone 配置，示例）：
 mkdir -p ~/pheni-work && chmod 700 ~/pheni-work
 rclone sync gdrive:pheni-outbox ~/pheni-work/inbox
-
-# 2. 私钥文件必须 0600，否则命令拒绝执行：
-chmod 600 ~/.config/pheni/age-identity.key
-
-# 3. 解密到一个全新的私有临时目录（结束时打印路径）：
-uv run pheni decrypt --in ~/pheni-work/inbox --identity ~/.config/pheni/age-identity.key
-#    或自己指定输出目录（必须不存在或为空）：
-uv run pheni decrypt --in ~/pheni-work/inbox --identity ~/.config/pheni/age-identity.key \
-  --out ~/pheni-work/decrypted
 ```
 
-输出 `submissions.jsonl`（每条已确认摘要一行）、`summary.txt`（按种类/分类/语言/
-降级方式的计数）和 `sources.json`（每条记录来自哪个 `.age` 文件，只在本机使用），都是 0600 权限，放在 0700 权限的目录里。**用完删除输出目录**——
-里面有明文摘要。退出码：0 全部成功，1 至少一个文件失败，2 用法错误。
+**用完删除 `~/pheni-work` 里的内容**（Google Drive 上的原件保留到任期结束）。
 
 ### 第 2 步：汇总（本地 LLM 聚类）
 
 ```sh
-uv run pheni summarize --in ~/pheni-work/decrypted      # -> ~/pheni-work/decrypted/summary_report.md
-# 反馈类 / 中文 / 指定输出：
-uv run pheni summarize --in ~/pheni-work/decrypted --kind feedback --lang zh \
-  --out ~/pheni-work/report.md
+uv run pheni summarize --in ~/pheni-work/inbox --out ~/pheni-work/summary_report.md
+# 中文报告：加 --lang zh
 ```
 
-读取第 1 步的 `submissions.jsonl`，用**本地** LLM（与聊天服务相同的
+直接读取第 1 步同步下来的意见文件（`<随机>.json`），用**本地** LLM（与聊天服务相同的
 `PHENI_LLM_BASE_URL` / `PHENI_LLM_MODEL` / `PHENI_LLM_API_KEY` 配置，绝不调用
 托管 AI）把相近意见合并成主题。LLM 不可用或返回非法 JSON 时报告会降级：
 该分类只列出不生成主题，标注 `(LLM unavailable: themes not generated)`。
-降级提交（社员手写、未经 LLM 脱敏）会在报告中标出，优先审阅它们。
-`--out` 默认 `<in>/summary_report.md`，已存在则不覆盖。
+`--out` 默认 `<in>/summary_report.md`，已存在则不覆盖；请像上面那样写到 `inbox` 之外，
+因为下次 `rclone sync` 会删除 `inbox` 里 Google Drive 上没有的文件。
+
+只要有一个文件不是完整的意见（JSON 损坏、字段缺少或未知、旧版本的 `.age` 等），命令就
+列出这些文件和原因，不生成报告（退出码 2），这样不会悄悄漏掉意见。先弄清原因：重新同步，
+或确认后把那个文件移到别处，再重跑。
 
 ### 第 3 步：起草（draft，Claude API）
 
@@ -153,16 +133,16 @@ security add-generic-password -a "$USER" -s pheni-anthropic -w   # 按提示粘�
 **每月：**
 
 ```sh
-# 1. 生成可外发副本（不联网）：去掉票号、degraded 清单、未分类和 LLM 降级列表
-uv run pheni draft --prepare --in ~/pheni-work/decrypted/summary_report.md
-#    -> ~/pheni-work/decrypted/summary_report.share.md ；务必通读，必要时手改
+# 1. 生成可外发副本（不联网）：去掉票号、未分类和 LLM 降级列表
+uv run pheni draft --prepare --in ~/pheni-work/summary_report.md
+#    -> ~/pheni-work/summary_report.share.md ；务必通读，必要时手改
 
 # 2. 先看看会发什么（不联网，也不需要 key）
-uv run pheni draft --in ~/pheni-work/decrypted/summary_report.share.md --dry-run
+uv run pheni draft --in ~/pheni-work/summary_report.share.md --dry-run
 
 # 3. 真正发送：key 只在这一条命令的环境变量里存在
 ANTHROPIC_API_KEY="$(security find-generic-password -a "$USER" -s pheni-anthropic -w)" \
-  uv run pheni draft --in ~/pheni-work/decrypted/summary_report.share.md --kind agenda --lang ja
+  uv run pheni draft --in ~/pheni-work/summary_report.share.md --kind agenda --lang ja
 #    显示完整请求体并询问 y/N；同意后写出 draft_agenda_ja.md（0600，不覆盖）
 #    意见书：--kind letter；中文：--lang zh；指定输出：--out FILE（不能在 git 工作区内）
 ```
@@ -175,7 +155,7 @@ ANTHROPIC_API_KEY="$(security find-generic-password -a "$USER" -s pheni-anthropi
 - 失败时（key 无效 401/403、限流 429、服务端 5xx、网络/超时、模型拒绝）各有一条
   提示，退出码 1；提示里不含 key，也不含报告内容。
 - 生成的只是**草稿**：提示词要求不编造报告之外的事实和数字、保持概括程度，
-  逐句对照汇总报告修改后再使用。用完和解密目录一起删除。
+  逐句对照汇总报告修改后再使用。用完和 `inbox`、汇总报告一起删除。
 
 ### 第 4 步：更新票号状态
 
@@ -224,14 +204,13 @@ topics:
 
 ### 4.1 安装 / 卸载
 
-先创建 env 文件（wrapper 没有它会拒绝启动；必须 `chmod 600`，且不能含
-`AGE-SECRET-KEY`）。下面的示例与 `deploy/macos/README.md` 一致；
+先创建 env 文件（wrapper 没有它会拒绝启动；必须 `chmod 600`）。0.1.14 之前的 env 文件里
+还有 `PHENI_AGE_RECIPIENTS`，新版本会忽略它，可以删掉。下面的示例与 `deploy/macos/README.md` 一致；
 `PHENI_LLM_MODEL_PATH` 指向的模型文件必须存在，否则 `run-llm.sh` 拒绝启动：
 
 ```sh
 mkdir -p ~/.config/pheni
 cat > ~/.config/pheni/pheni.env <<'EOF'
-PHENI_AGE_RECIPIENTS=age1...            # the representative's PUBLIC key(s)
 PHENI_DATA_DIR=$HOME/.local/share/pheni
 PHENI_CADDY_ROOT=<repo>/deploy/caddy
 PHENI_HTTP_BIND=127.0.0.1               # loopback-only listen; Funnel is the only inbound door (funnel.md)
@@ -324,7 +303,8 @@ launchctl print gui/$(id -u)/com.pheni.caddy | grep -E 'state|pid'
 curl -fsS http://127.0.0.1:8088/healthz     # {"status":"ok",...}
 ```
 
-应用还提供 `GET /status` 页面（ok / busy / degraded / maintenance + commit hash）。
+应用还提供 `GET /status` 页面（ok / busy / degraded / maintenance + commit hash；
+degraded 表示模型不可用、暂停受理）。
 页脚显示的 commit hash 必须等于部署 commit（env 文件中的 `PHENI_COMMIT_SHA`，
 Caddy 进程也要设同一个值，维护页页脚才会显示）。
 
@@ -336,7 +316,8 @@ launchctl kickstart -k gui/$(id -u)/com.pheni.caddy
 launchctl kickstart -k gui/$(id -u)/com.pheni.llm   # 只在模型异常时才需要
 ```
 
-`com.pheni.llm` 只在模型异常时才需要；重启后加载模型期间，应用用熔断器走静态表单。
+`com.pheni.llm` 只在模型异常时才需要；加载模型期间，应用暂停受理新意见和反馈，
+加载完后自动恢复（见第 6 节「本地模型挂了」）。
 `com.pheni.upload` 是定时任务（每天 04:00），不是常驻服务，不在上表里——kickstart
 它只会提前上传已结束日期的意见，不包括当天的（见 4.11）。四个 job 都不在时，重跑 `install.sh`（幂等）。
 
@@ -470,11 +451,11 @@ gh label create member-feedback --repo hugoli7633/pheni \
 
 ### 4.11 意见的每日上传
 
-为增强匿名性，加密意见的文件时间统一为该条意见日期的 0 点（日本时间），并且每天只在
+为增强匿名性，意见的文件时间统一为该条意见日期的 0 点（日本时间），并且每天只在
 凌晨 4 点上传一次，只上传已经结束的日期。由此带来两点，社员说明里也写了：
 
 - **你最多晚一天看到**：当天的意见在次日凌晨上传。
-- **当天硬件故障可能丢失未上传的意见**：上传前密文只在 Mac mini 的硬盘上。票号可能还能
+- **当天硬件故障可能丢失未上传的意见**：上传前只有 Mac mini 的硬盘上有这一份。票号可能还能
   查到「已受理」，但内容已经没有了。
 
 遇到问题时：
@@ -482,10 +463,10 @@ gh label create member-feedback --repo hugoli7633/pheni \
 - **4 点时在睡眠或关机**：唤醒后或下次登录时自动补跑。Mac 的时区必须是日本时间
   （`date +%z` 显示 `+0900`）。
 - **上传失败**：每 10 分钟重试一次，最多 6 次；还不行就留在 outbox，第二天再传。
-  看 `$PHENI_DATA_DIR/logs/upload.log` 和
+  看 `$PHENI_DATA_DIR/logs/upload.log`（只有固定的提示和 rclone 的退出码，不含文件名）和
   `launchctl print gui/$(id -u)/com.pheni.upload | grep 'last exit code'`。
 - **需要立即上传**（换机器、卸载之前等）：在仓库目录运行
-  `deploy/macos/run-upload.sh --now`，会把当天的也一起上传。平时不要用，交给每日任务。
+  `deploy/macos/run-upload.sh --now`，会把当天的也一起上传，并在终端显示 rclone 的错误原因。平时不要用，交给每日任务。
 - **从旧版本升级**（不用重跑 `install.sh`）：见 deploy/macos/README.md
   「Upgrading a running Mac to the daily upload」。
 
@@ -502,8 +483,8 @@ gh label create member-feedback --repo hugoli7633/pheni \
   `uv run pytest tests/privacy`。测试不访问网络。
 - 工程约定（CLAUDE.md）：对话流转由代码状态机决定，LLM 只在状态内完成有 JSON
   schema 的子任务；用户输入一律作为数据包裹，不拼进系统指令；LLM 输出必须过
-  schema 校验；配置走环境变量和 `config/`；不用 macOS 专有 API；降级优先于宕机
-  （LLM 不可用时退化为静态表单）。
+  schema 校验；配置走环境变量和 `config/`；不用 macOS 专有 API；暂停优先于宕机
+  （LLM 不可用时暂停受理，票号查询照常）。
 
 ### 5.1 版本号
 
@@ -539,8 +520,8 @@ gh label create member-feedback --repo hugoli7633/pheni \
 - **断电恢复（已决定：关闭 FileVault 并启用自动登录）**（checklist §1）：
   per-user LaunchAgent（`gui/$UID`）只在用户登录后启动，所以已选择关闭
   FileVault 并启用自动登录：断电后即使没人在场，机器也能自动恢复。代价是静态盘
-  保护变弱——磁盘上除 outbox 密文和只含哈希的票号索引外，还有明文的 age 公钥、
-  0600 env 文件、日志等（对话内容始终不落盘）。UPS 减少意外断电次数。
+  没有加密保护——等待上传的已确认摘要（通常不超过一天）、只含哈希的票号索引、0600 env
+  文件和日志都是明文，拿到这台机器或硬盘的人可以读到（对话内容始终不落盘）。UPS 减少意外断电次数。
 - 重启后先确认已自动登录、四个 LaunchAgent 都在，再检查状态（见 §4.5），然后才
   相信 Funnel URL。job 没有 pid 时用
   `launchctl kickstart -k gui/$(id -u)/<label>` 只重启那一个。
@@ -550,16 +531,18 @@ gh label create member-feedback --repo hugoli7633/pheni \
 
 ### 本地模型挂了
 
-- 熔断器：LLM 健康检查失败或 p95 > 30 秒、或连续 3 次失败，自动切降级模式
-  （只用静态表单收集，稍后再处理）。宁可退化成「静态表单 + 稍后处理」，也不宕机。
-- 检查 LLM 可达：`curl -fsS "$PHENI_LLM_BASE_URL/models"`，然后跑一次完整对话，
-  观察是否出现降级静态表单。
+- 熔断器：LLM 的 p95 > 30 秒、或连续 3 次失败，自动暂停受理新意见和反馈；票号查询不受
+  影响，已在确认页的摘要仍可提交。对话中途失败时，刚输入的文字会在页面上还给社员。
+- 恢复是自动的：冷却 60 秒后，应用每 30 秒在后台探测一次模型，不需要有人访问，也不用重启。
+  日志里依次是 `guard.breaker_opened`、`guard.breaker_half_open`、`guard.breaker_closed`。
+- 检查 LLM 可达：`curl -fsS "$PHENI_LLM_BASE_URL/models"`，再看首页
+  有没有「暂停受理」的提示。
 - `pheni summarize` 在 LLM 不可用时也会降级出报告（分类列出但不生成主题）。
 - 本地模型由 `com.pheni.llm` LaunchAgent 运行 llama.cpp `llama-server`（原生跑在
   宿主机上，用 Metal GPU），退出时 launchd 会重启它（最多每 10 秒一次）；应用只靠
   `PHENI_LLM_BASE_URL` 指向它，换成任何 OpenAI 兼容运行时都不用改代码
   （见 `deploy/macos/README.md`）。开机后加载模型权重需要一段时间，
-  加载完成前应用用熔断器走静态表单。
+  加载完成前暂停受理。
 
 ### 其它
 

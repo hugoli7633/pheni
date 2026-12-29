@@ -34,18 +34,10 @@ if [ $((PERM_DEC & 0077)) -ne 0 ]; then
 	die "$ENV_FILE is group/world readable (mode $PERMS); run: chmod 600 '$ENV_FILE'"
 fi
 
-if grep -qi 'AGE-SECRET-KEY' "$ENV_FILE"; then
-	die "$ENV_FILE contains an AGE-SECRET-KEY (any case); the server must hold only age PUBLIC keys"
-fi
-
 set -a
 # shellcheck disable=SC1090
 . "$ENV_FILE"
 set +a
-
-if [ -z "${PHENI_AGE_RECIPIENTS:-}" ]; then
-	die "PHENI_AGE_RECIPIENTS is empty in $ENV_FILE; set the representative's age PUBLIC key(s) (age1...)"
-fi
 
 # The macOS deploy is loopback-only by design: Tailscale Funnel is the only
 # inbound door, so the LAN must not reach the app over plain HTTP (see

@@ -42,10 +42,10 @@ member the URL. Every item is either a command to run or a thing to verify.
     often the unplanned case happens at all.
   - **(b) Disable FileVault and enable automatic login — CHOSEN (decided by
     the representative).** The machine comes
-    all the way back with nobody present, but at-rest protection is weakened:
-    on disk there is only the outbox ciphertext and the hash-only ticket
-    index — but the age **public** key and the 0600 env file are on disk in
-    the clear too, and so is everything else (Python, venv, logs).
+    all the way back with nobody present, but nothing is protected
+    at rest: confirmed opinions waiting for the upload (normally less than a
+    day or so), the hash-only ticket index, the 0600 env file and the logs are
+    on disk in the clear. Raw conversation never is.
 
   Whichever is chosen, write it down here and in `docs/for-members.md`: the
   promise is "the service comes back after a power cut", and only (b) keeps
@@ -63,20 +63,18 @@ member the URL. Every item is either a command to run or a thing to verify.
   `sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate on`.
   Nothing needs to be opened manually: the only inbound path is Tailscale.
 
-## 3. Keys (privacy constraint 4)
+## 3. Access (privacy constraint 4)
 
-- [ ] The server holds **only the age public key** (`PHENI_AGE_RECIPIENTS=age1...`
-  in `~/.config/pheni/pheni.env`, mode 0600). Verify no private key leaked in:
+- [ ] **Only the accounts that need it can log in** to this Mac: confirmed
+  opinions wait in `$PHENI_DATA_DIR/outbox/` in plaintext, and an administrator
+  can read them. The folder is owner-only:
 
   ```sh
-  grep -ri 'AGE-SECRET-KEY' ~/.config/pheni/ || echo "clean"
+  stat -f '%Lp' ~/.local/share/pheni ~/.local/share/pheni/outbox   # 700 700
   ```
 
-- [ ] The **private key lives offline** (password manager / paper / encrypted
-  USB), mode 0600 wherever it is stored, and is only ever passed to
-  `pheni decrypt --identity` on the representative's own machine.
-- [ ] The wrappers refuse to start if the env file is group/world readable or
-  contains an `AGE-SECRET-KEY` — trust that, don't work around it.
+- [ ] The wrappers refuse to start if the env file is group/world readable —
+  trust that, don't work around it.
 - [ ] Funnel uses the **HTTP proxy form** (`tailscale funnel 8088`, not
   `--tcp` / `--tls-terminated-tcp`), so the per-IP daily quota sees client
   addresses. Do the one-time end-to-end check in `funnel.md` → "Client
@@ -105,15 +103,16 @@ member the URL. Every item is either a command to run or a thing to verify.
   date +%z                                             # +0900: 04:00 is Japan time
   ```
 
-- [ ] **Round trip once**: submit a test summary, confirm a `.age` file
-  appears in `{$PHENI_DATA_DIR}/outbox/` with a file time of 00:00, run
+- [ ] **Round trip once**: submit a test summary, confirm a
+  `<uuid>.json` file (mode 0600) appears in `{$PHENI_DATA_DIR}/outbox/` with a
+  file time of 00:00, run
   `deploy/macos/run-upload.sh --now` (the daily job only takes completed days;
   see README.md → "Uploading by hand"), check
   the outbox is empty again and `logs/upload.log` has no new error, then on
   the representative's machine `rclone sync gdrive:pheni-outbox
-  ~/pheni-work/inbox` and `pheni decrypt` it back (docs/handover.md §3).
+  ~/pheni-work/inbox` and `pheni summarize` it (docs/handover.md §3).
 - [ ] **Retry works**: with the network off (or `PHENI_RCLONE_REMOTE` pointing
-  at a missing remote), a new `.age` file stays in the outbox; once it is back,
+  at a missing remote), a new `.json` file stays in the outbox; once it is back,
   `run-upload.sh --now` (or the next daily run) uploads it.
 - [ ] rclone's shared Google client_id is rate limited from **2027-04-01**:
   before then, switch the `gdrive` remote to an own client_id (README.md →
@@ -144,8 +143,10 @@ member the URL. Every item is either a command to run or a thing to verify.
 
 - [ ] **Model restarts on its own**: `launchctl kill SIGTERM
       gui/$(id -u)/com.pheni.llm`, wait ~20 s, the job shows a new pid and
-      `/v1/models` answers again. Meanwhile a conversation shows the
-      degraded static form, not an error.
+      `/v1/models` answers again. Meanwhile a message sent in a
+      conversation comes back on the page to copy, and after three failures the
+      start page says that intake is paused; ticket lookups keep working. Once
+      the model answers, intake reopens by itself within about two minutes.
 - [ ] **After any reboot** (see the FileVault trade-off in §1): log in, then
       check status before trusting the funnel URL again:
 
@@ -159,14 +160,15 @@ member the URL. Every item is either a command to run or a thing to verify.
       If a job shows no pid, `launchctl kickstart -k gui/$(id -u)/<label>`
       restarts just that job; if all are missing, re-run `install.sh`
       (idempotent). The model needs a while to load after boot; until then
-      the app serves the static form.
+      the app takes no new opinions or feedback.
 - [ ] **Maintenance flag test**: `touch {$PHENI_DATA_DIR}/maintenance.flag` →
       every URL serves the 503 maintenance page *even with the app stopped*
       (`launchctl kill SIGSTOP` is overkill; just `launchctl bootout` the app
       job and check). Remove the flag, service returns. No restart needed.
 - [ ] **LLM reachable**: `curl -fsS "$PHENI_LLM_BASE_URL/models"` answers
-      (llama-server from `com.pheni.llm`); then run one full conversation and
-      watch for the degraded static form (circuit breaker open).
+      (llama-server from `com.pheni.llm`); then run one full conversation
+      and check that the start page does not say intake is paused (circuit
+      breaker open).
 - [ ] **No prompt text in the model log**: after that conversation,
       `grep -c '<a word you typed>' {$PHENI_DATA_DIR}/logs/llm.log` is 0.
 - [ ] **/status (health) check**: `curl -fsS http://127.0.0.1:8088/healthz`

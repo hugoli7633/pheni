@@ -24,14 +24,13 @@ from fastapi import Request
 
 # What the member is trying to do; lets the guard budget per action.
 # "view" is GET /; "access" is POST /access (the member's access code).
-Action = Literal[
-    "view", "start", "lang", "access", "message", "static_form", "confirm", "ticket", "abandon"
-]
+Action = Literal["view", "start", "lang", "access", "message", "confirm", "ticket", "abandon"]
 
 # Special pages a rejection can ask for instead of the current view.
 # "access_code": the access-code entry page (shown with the error, if any).
 # "daily_limit": the per-IP-hash daily session quota is used up.
-GuardView = Literal["busy", "maintenance", "access_code", "daily_limit"]
+# "unavailable": the model cannot be used, so intake is paused.
+GuardView = Literal["busy", "maintenance", "access_code", "daily_limit", "unavailable"]
 
 # Overall service state shown on GET /status (no counts: nothing that could
 # help de-anonymise a member).

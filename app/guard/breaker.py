@@ -6,8 +6,10 @@ half-open ──probe ok──> closed;  probe fails──> open (new cool-down)
 
 The probe is the client's cheap ``health()`` request when it has one (GET
 /models on :class:`app.llm.LLMClient`); otherwise the next real call is the
-probe. While open, the guarded LLM refuses calls at once, so the task engine
-runs exactly as with ``llm=None`` (static form) for new steps.
+probe. While open, the guarded LLM refuses calls at once and no new opinion or
+feedback can be started (:class:`app.guard.chain.ControlLayer`). With no new
+conversations there may be no call that could be the probe, so the app also
+calls :meth:`CircuitBreaker.recover` regularly in the background.
 
 Logs only event names, durations and error codes.
 """
@@ -103,6 +105,26 @@ class CircuitBreaker:
         """Open or half-open (for the status page)."""
         return self.state != BreakerState.CLOSED
 
+    @property
+    def refusing(self) -> bool:
+        """Would a new conversation run into a refusal? (Half-open without a
+        ``health()`` probe: no, its first call is the probe.)"""
+        return self.state == BreakerState.OPEN or self._probing
+
+    def _cooled_down(self) -> bool:
+        return self._clock() - self._opened_at >= self.limits.cooldown_seconds
+
+    async def recover(self, health: Callable[[], Awaitable[bool]] | None) -> None:
+        """Probe an open breaker once its cool-down is over; else do nothing.
+        Needs no member traffic."""
+        if self.state != BreakerState.OPEN or self._probing or not self._cooled_down():
+            return
+        if health is None:
+            self.state = BreakerState.HALF_OPEN
+            log_event(logger, "guard.breaker_half_open")
+            return
+        await self.allow(health)
+
     async def allow(self, health: Callable[[], Awaitable[bool]] | None) -> bool:
         """May a call go to the LLM now? Runs the half-open probe when due."""
         if self.state == BreakerState.CLOSED:
@@ -110,7 +132,7 @@ class CircuitBreaker:
         if self._probing:
             return False
         if self.state == BreakerState.OPEN:
-            if self._clock() - self._opened_at < self.limits.cooldown_seconds:
+            if not self._cooled_down():
                 return False
             self.state = BreakerState.HALF_OPEN
             log_event(logger, "guard.breaker_half_open")
@@ -124,6 +146,9 @@ class CircuitBreaker:
             ok = await health()
         except Exception:  # noqa: BLE001
             ok = False
+        except BaseException:  # cancelled: do not stay "probing" for ever
+            self._open("BREAKER_PROBE_FAILED")
+            raise
         ms = (time.perf_counter() - t0) * 1000
         log_event(
             logger,

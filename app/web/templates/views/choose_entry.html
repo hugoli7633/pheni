@@ -13,14 +13,15 @@
 </form>
 <h1>{{ t.start.heading }}</h1>
 <p class="lead">{{ t.tagline }}</p>
+{% if intake_paused %}{% include "_paused.html" %}{% endif %}
 <form class="choices" method="post" action="/start" hx-post="/start" hx-target="#main" hx-swap="outerHTML" hx-disabled-elt="find button">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf }}">
   <input type="hidden" name="lang" value="{{ lang }}">
-  <button type="submit" name="entry" value="opinion" class="choice primary" aria-describedby="hint-opinion">{{ t.start.opinion }}</button>
+  <button type="submit" name="entry" value="opinion" class="choice primary" aria-describedby="hint-opinion"{% if intake_paused %} disabled{% endif %}>{{ t.start.opinion }}</button>
   <p id="hint-opinion" class="hint">{{ t.start.opinion_hint }}</p>
   <button type="submit" name="entry" value="status" class="choice" aria-describedby="hint-status">{{ t.start.status }}</button>
   <p id="hint-status" class="hint">{{ t.start.status_hint }}</p>
-  <button type="submit" name="entry" value="feedback" class="choice" aria-describedby="hint-feedback">{{ t.start.feedback }}</button>
+  <button type="submit" name="entry" value="feedback" class="choice" aria-describedby="hint-feedback"{% if intake_paused %} disabled{% endif %}>{{ t.start.feedback }}</button>
   <p id="hint-feedback" class="hint">{{ t.start.feedback_hint }}</p>
 </form>
 <p class="guide-link"><a href="/?guide=1">{{ t.guide.link }}</a></p>

@@ -1,8 +1,8 @@
 """Per-session budget: turns, cumulative LLM tokens, duration.
 
-Exhaustion never blocks the member: the guarded LLM (:mod:`app.guard.llm`)
-refuses further calls for that session, so the task engine degrades to the
-static form and keeps whatever summary the member already has.
+When it is used up the guarded LLM (:mod:`app.guard.llm`) refuses further calls
+for that session: the task engine gives the member's text back and ends the
+session, except on the confirm page, where the summary can still be submitted.
 
 Token counts come from the LLM server's ``usage`` when it reports one, else
 from :func:`estimate_tokens`, which over-counts on purpose.

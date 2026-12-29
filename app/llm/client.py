@@ -4,8 +4,8 @@
 * Every call has a hard per-attempt timeout and bounded retries with backoff.
 * Output must parse as JSON and validate against a pydantic model.
 * Failures never raise to the caller: they return an :class:`LLMResult` with
-  ``degraded=True`` and an error code, so the caller can fall back to the
-  static form (degrade rather than go down).
+  ``degraded=True`` and an error code, so the caller can pause the
+  intake (degrade rather than go down).
 * Only the configured origin is reachable (see :mod:`app.llm.egress`); env
   proxies are ignored and redirects are not followed.
 * Nothing about the prompt or the completion is logged: only event names,

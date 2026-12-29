@@ -123,7 +123,7 @@ def test_full_opinion_flow_fits_default_token_budget(lang, repeats):
             assert reply.state == State.CONFIRM
             for _ in range(3):
                 reply = await engine.handle(sid, ConfirmDecision("revise", note))
-                assert reply.state == State.CONFIRM and not reply.degraded
+                assert reply.state == State.CONFIRM
             reply = await engine.handle(sid, ConfirmDecision("confirm"))
             assert reply.ended
         finally:

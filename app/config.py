@@ -78,14 +78,10 @@ class FeedbackIssueSettings:
 
 @dataclass(frozen=True)
 class StorageSettings:
-    """Where confirmed, encrypted summaries and the ticket index live.
-
-    The age public keys come from PHENI_AGE_RECIPIENTS and are read and
-    validated at startup by :func:`app.storage.submit_hook.build_storage`.
-    """
+    """Where confirmed summaries and the ticket index live."""
 
     data_dir: Path = Path("data")
-    # Dev only: keep submissions in an in-memory fake instead of encrypting to
+    # Dev only: keep submissions in an in-memory fake instead of writing to
     # disk. The UI shows a DEV banner while this is on.
     dev_fake: bool = False
     feedback_issues: FeedbackIssueSettings = field(default_factory=FeedbackIssueSettings)
@@ -117,8 +113,7 @@ class Settings:
     lang: str = "ja"
     # None = storage not configured (only when Settings is built in code, e.g.
     # tests): the app then uses the in-memory fake and shows the DEV banner.
-    # load_settings() always fills this in, so `python -m app` fails fast
-    # without valid age recipients unless PHENI_DEV_FAKE_STORAGE=1.
+    # load_settings() always fills this in.
     storage: StorageSettings | None = None
     web: WebSettings = field(default_factory=WebSettings)
 

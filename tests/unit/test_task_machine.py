@@ -28,7 +28,6 @@ from app.task import (
     PromptLoader,
     SessionNotFound,
     State,
-    StaticFormInput,
     SubmissionKind,
     TaskEngine,
     TaskLimits,
@@ -197,7 +196,6 @@ def test_start_entries(entry, state, view, flow):
     [
         MemberMessage(RAW),
         ConfirmDecision("confirm"),
-        StaticFormInput(SUMMARY, "hours"),
         TicketQuery("x"),
         ChooseEntry("bogus"),  # type: ignore[arg-type]
     ],
@@ -252,13 +250,12 @@ def test_full_opinion_flow_to_ticket_and_wipe():
     assert r1.question == "どのくらいの頻度ですか？"
     assert r2.state == State.CONFIRM and r2.view == View.CONFIRM_SUMMARY
     assert r2.summary == SUMMARY and r2.category == "hours" and r2.revisions_left == 3
-    assert not r2.degraded
     assert r3.state == State.END and r3.view == View.TICKET_ISSUED and r3.ended
     assert r3.ticket_id and hook.tickets[r3.ticket_id] == "received"
     assert llm.names() == ["clarify", "clarify", "categorize", "anonymize"]
     [sub] = hook.submissions
     assert sub.kind == SubmissionKind.OPINION
-    assert (sub.summary, sub.category, sub.degraded) == (SUMMARY, "hours", False)
+    assert (sub.summary, sub.category) == (SUMMARY, "hours")
     # END destroyed the session.
     assert len(store) == 0
     with pytest.raises(SessionNotFound):
@@ -417,23 +414,20 @@ def test_submit_failure_returns_to_confirm_and_can_retry():
 
 def test_feedback_flow_skips_clarify_and_categorize():
     llm = FakeLLM(anonymize=[{"summary": "画面が使いにくい。"}])
-    engine, store, hook = make(llm)
+    engine, hook, sink = _with_sink(llm)
 
     async def go():
         sid, _ = engine.start()
         await engine.handle(sid, ChooseEntry("feedback"))
-        r = await engine.handle(sid, MemberMessage(RAW))
-        done = await engine.handle(sid, ConfirmDecision("confirm"))
-        return r, done
+        return await engine.handle(sid, MemberMessage(RAW))
 
-    r, done = run(go())
+    r = run(go())
     assert r.state == State.CONFIRM and r.flow == Flow.FEEDBACK
     assert llm.names() == ["anonymize"]
     env = json.loads(llm.calls[0][1][1]["content"].split("\n", 1)[1])
     assert env["context"]["kind"] == "feedback"
-    [sub] = hook.submissions
-    assert sub.kind == SubmissionKind.FEEDBACK and sub.category is None
-    assert done.ticket_id and len(store) == 0
+    assert r.category is None
+    assert hook.submissions == [] and sink.items == []  # not confirmed yet
 
 
 def _with_sink(llm: FakeLLM | None) -> tuple[TaskEngine, InMemorySubmitHook, InMemoryFeedbackSink]:
@@ -487,30 +481,18 @@ def test_feedback_sink_failure_lets_the_member_retry():
     assert done.view == View.FEEDBACK_SENT and len(sink.items) == 1
 
 
-def test_degraded_feedback_and_opinions_never_reach_the_sink():
-    engine, hook, sink = _with_sink(FakeLLM())  # every LLM call fails
+def test_feedback_without_a_sink_is_not_stored_as_an_opinion():
+    engine, _, hook = make(FakeLLM(anonymize=[ANON]))
 
     async def go():
         sid, _ = engine.start()
         await engine.handle(sid, ChooseEntry("feedback"))
-        r = await engine.handle(sid, MemberMessage(RAW))
-        assert r.view == View.STATIC_FORM and not r.public_feedback
-        r = await engine.handle(sid, StaticFormInput(summary="自分で書いた要約"))
-        assert r.view == View.CONFIRM_SUMMARY and not r.public_feedback
-        fb = await engine.handle(sid, ConfirmDecision("confirm"))
-        sid, _ = engine.start()
-        await engine.handle(sid, ChooseEntry("opinion"))
-        r = await engine.handle(sid, MemberMessage(RAW))
-        assert not r.public_feedback
-        await engine.handle(sid, StaticFormInput(summary="意見の要約", category="hours"))
-        op = await engine.handle(sid, ConfirmDecision("confirm"))
-        return fb, op
+        await engine.handle(sid, MemberMessage(RAW))
+        return await engine.handle(sid, ConfirmDecision("confirm"))
 
-    fb, op = run(go())
-    assert fb.view == View.TICKET_ISSUED and op.view == View.TICKET_ISSUED
-    assert sink.items == []
-    assert [s.kind for s in hook.submissions] == [SubmissionKind.FEEDBACK, SubmissionKind.OPINION]
-    assert hook.submissions[0].degraded
+    reply = run(go())
+    assert reply.error == ErrorCode.SUBMIT_FAILED and reply.view == View.CONFIRM_SUMMARY
+    assert hook.submissions == [] and hook.tickets == {}
 
 
 def test_status_lookup_known_ends_and_unknown_can_be_retried():
@@ -564,119 +546,142 @@ def test_status_lookup_failure_does_not_crash():
     assert reply.view == View.STATUS_RESULT and not reply.ended
 
 
-# ------------------------------------------------------------------ degrade
+# ------------------------------------------------------------------ no model
 
 
-@pytest.mark.parametrize(
-    ("script", "failed_at"),
-    [
-        ({"clarify": [Fail(LLMErrorCode.TIMEOUT)]}, "clarify"),
-        ({"clarify": [ENOUGH], "categorize": [Fail()]}, "categorize"),
-        ({"clarify": [ENOUGH], "categorize": [CAT], "anonymize": [Fail()]}, "anonymize"),
-        ({"clarify": [Boom()]}, "clarify"),
-    ],
-)
-def test_llm_failure_degrades_to_static_form(script, failed_at):
+OUTAGES = [
+    ({"clarify": [Fail(LLMErrorCode.TIMEOUT)]}, "clarify"),
+    ({"clarify": [ENOUGH], "categorize": [Fail()]}, "categorize"),
+    ({"clarify": [ENOUGH], "categorize": [CAT], "anonymize": [Fail()]}, "anonymize"),
+    ({"clarify": [Boom()]}, "clarify"),
+]
+
+
+@pytest.mark.parametrize(("script", "failed_at"), OUTAGES)
+def test_failed_first_message_is_undone_and_can_be_sent_again(script, failed_at):
     llm = FakeLLM(**script)
     engine, store, hook = make(llm)
 
     async def go():
         sid, reply = await opinion_to_confirm(engine)
-        bad = await engine.handle(sid, StaticFormInput(SUMMARY, "nope"))
-        conf = await engine.handle(sid, StaticFormInput(" 自分で書いた要約 ", "pay"))
-        done = await engine.handle(sid, ConfirmDecision("confirm"))
-        return reply, bad, conf, done
+        assert llm.names()[-1] == failed_at
+        assert reply.view == View.UNAVAILABLE and reply.state == State.INTAKE
+        assert not reply.ended and not reply.session_limit and reply.summary is None
+        assert store.messages(sid) == ()  # the text is gone from memory
+        assert MARKER not in "".join(strings(store))
+        # Nothing to confirm or revise.
+        for event in (ConfirmDecision("confirm"), ConfirmDecision("revise", NOTE)):
+            assert (await engine.handle(sid, event)).error == ErrorCode.INVALID_EVENT
+        assert hook.submissions == []
+        # The model is back: the same session goes on.
+        llm.script = {"clarify": [ENOUGH], "categorize": [CAT], "anonymize": [ANON]}
+        assert engine.view(sid).view == View.DESCRIBE
+        reply = await engine.handle(sid, MemberMessage(RAW2))
+        assert reply.view == View.CONFIRM_SUMMARY and reply.summary == SUMMARY
+        assert [m.text for m in store.messages(sid)] == [RAW2]
+        return await engine.handle(sid, ConfirmDecision("confirm"))
 
-    reply, bad, conf, done = run(go())
-    assert llm.names()[-1] == failed_at
-    assert reply.state == State.ANONYMIZE and reply.view == View.STATIC_FORM and reply.degraded
-    assert bad.error == ErrorCode.INVALID_CATEGORY and bad.state == State.ANONYMIZE
-    assert conf.state == State.CONFIRM and conf.summary == "自分で書いた要約" and conf.degraded
-    assert done.view == View.TICKET_ISSUED
-    [sub] = hook.submissions
-    assert sub.degraded and sub.category == "pay" and sub.summary == "自分で書いた要約"
-    assert len(store) == 0
-
-
-def test_degraded_session_stays_static_and_revise_reopens_form():
-    llm = FakeLLM(clarify=[Fail()])
-    engine, _, hook = make(llm)
-
-    async def go():
-        sid, _ = await opinion_to_confirm(engine)
-        await engine.handle(sid, StaticFormInput(SUMMARY, "hours"))
-        rev = await engine.handle(sid, ConfirmDecision("revise"))
-        again = await engine.handle(sid, StaticFormInput(SUMMARY2, "rules"))
-        return rev, again
-
-    rev, again = run(go())
-    assert rev.state == State.ANONYMIZE and rev.view == View.STATIC_FORM
-    assert rev.summary == SUMMARY  # prefilled with the member's own previous summary
-    assert rev.revisions_left == 3  # one's own text: not counted
-    assert again.state == State.CONFIRM and again.category == "rules"
-    assert llm.names() == ["clarify"]  # no further LLM calls once degraded
+    assert run(go()).view == View.TICKET_ISSUED
+    assert [s.summary for s in hook.submissions] == [SUMMARY]
 
 
-def test_revise_llm_failure_degrades():
-    llm = FakeLLM(clarify=[ENOUGH], categorize=[CAT], anonymize=[ANON, Fail()])
-    engine, _, _ = make(llm)
+def test_failed_answer_keeps_the_question_and_the_earlier_text():
+    llm = FakeLLM(clarify=[ask() | {"off_topic": True}, Fail(), ENOUGH])
+    llm.script |= {"categorize": [CAT], "anonymize": [ANON]}
+    engine, store, _ = make(llm)
 
     async def go():
-        sid, _ = await opinion_to_confirm(engine)
-        return await engine.handle(sid, ConfirmDecision("revise", NOTE))
+        sid, asked = await opinion_to_confirm(engine)
+        failed = await engine.handle(sid, MemberMessage(RAW2))
+        assert failed.view == View.UNAVAILABLE and failed.state == State.CLARIFY
+        page = engine.view(sid)
+        assert (page.view, page.question) == (View.ANSWER_QUESTION, asked.question)
+        assert page.off_topic == asked.off_topic is True
+        assert RAW2 not in [m.text for m in store.messages(sid)]
+        assert RAW in [m.text for m in store.messages(sid)]
+        return await engine.handle(sid, MemberMessage("three"))
 
-    reply = run(go())
-    assert reply.degraded and reply.view == View.STATIC_FORM
-    assert reply.summary == SUMMARY and reply.category == "hours"
+    assert run(go()).view == View.CONFIRM_SUMMARY
 
 
-def test_no_llm_configured_means_static_form_immediately():
-    engine, _, hook = make(None)
+def test_failed_feedback_is_undone_and_never_published():
+    llm = FakeLLM(anonymize=[Fail(), ANON])
+    engine, hook, sink = _with_sink(llm)
 
     async def go():
         sid, _ = engine.start()
         await engine.handle(sid, ChooseEntry("feedback"))
-        r = await engine.handle(sid, MemberMessage(RAW))
-        c = await engine.handle(sid, StaticFormInput("感想", None))
-        d = await engine.handle(sid, ConfirmDecision("confirm"))
-        return r, c, d
-
-    r, c, d = run(go())
-    assert r.view == View.STATIC_FORM and r.degraded
-    assert c.state == State.CONFIRM and d.view == View.TICKET_ISSUED
-    assert hook.submissions[0].kind == SubmissionKind.FEEDBACK
-
-
-def test_static_form_validation():
-    engine, _, _ = make(None)
-
-    async def go():
-        sid, _ = engine.start()
-        await engine.handle(sid, ChooseEntry("opinion"))
+        failed = await engine.handle(sid, MemberMessage(RAW))
+        assert failed.view == View.UNAVAILABLE and failed.state == State.FEEDBACK
+        rejected = await engine.handle(sid, ConfirmDecision("confirm"))
+        assert rejected.error == ErrorCode.INVALID_EVENT and sink.items == []
         await engine.handle(sid, MemberMessage(RAW))
-        return [
-            await engine.handle(sid, StaticFormInput("   ", "hours")),
-            await engine.handle(sid, StaticFormInput("x" * 5000, "hours")),
-            await engine.handle(sid, StaticFormInput(SUMMARY, None)),
-        ]
+        return await engine.handle(sid, ConfirmDecision("confirm"))
 
-    errs = [r.error for r in run(go())]
-    assert errs == [ErrorCode.EMPTY_INPUT, ErrorCode.INPUT_TOO_LONG, ErrorCode.INVALID_CATEGORY]
+    assert run(go()).view == View.FEEDBACK_SENT
+    assert sink.items == [(SUMMARY, "ja")] and hook.submissions == []
 
 
-def test_static_form_not_accepted_when_not_degraded():
-    llm = FakeLLM(clarify=[ask()])
-    engine, _, _ = make(llm)
+def test_failed_revision_keeps_the_summary_which_can_still_be_submitted():
+    llm = FakeLLM(clarify=[ENOUGH], categorize=[CAT], anonymize=[ANON, Fail()])
+    engine, store, hook = make(llm)
 
     async def go():
         sid, _ = await opinion_to_confirm(engine)
-        return await engine.handle(sid, StaticFormInput(SUMMARY, "hours"))
+        for _ in range(5):  # an outage does not use up the revisions
+            failed = await engine.handle(sid, ConfirmDecision("revise", NOTE))
+            assert failed.view == View.UNAVAILABLE and failed.state == State.CONFIRM
+        assert NOTE not in [m.text for m in store.messages(sid)]
+        page = engine.view(sid)
+        assert (page.summary, page.revisions_left) == (SUMMARY, 3)
+        calls = len(llm.calls)
+        done = await engine.handle(sid, ConfirmDecision("confirm"))
+        assert len(llm.calls) == calls  # confirming needs no model
+        return done
 
-    assert run(go()).error == ErrorCode.INVALID_EVENT
+    assert run(go()).view == View.TICKET_ISSUED
+    assert [s.summary for s in hook.submissions] == [SUMMARY]
 
 
-def test_real_client_schema_failure_retries_then_degrades():
-    """End to end with app.llm.LLMClient: bad JSON is retried, then degraded."""
+def test_spent_budget_ends_the_session_except_at_confirm():
+    spent = Fail(LLMErrorCode.BUDGET_EXHAUSTED)
+    engine, store, _ = make(FakeLLM(clarify=[spent]))
+    _, reply = run(opinion_to_confirm(engine))
+    assert reply.view == View.UNAVAILABLE and reply.session_limit and reply.ended
+    assert len(store) == 0
+
+    llm = FakeLLM(clarify=[ENOUGH], categorize=[CAT], anonymize=[ANON, spent])
+    engine, _, hook = make(llm)
+
+    async def go():
+        sid, _ = await opinion_to_confirm(engine)
+        reply = await engine.handle(sid, ConfirmDecision("revise", NOTE))
+        assert reply.session_limit and not reply.ended
+        return await engine.handle(sid, ConfirmDecision("confirm"))
+
+    assert run(go()).view == View.TICKET_ISSUED and hook.submissions[0].summary == SUMMARY
+
+
+@pytest.mark.parametrize("entry", ["opinion", "feedback"])
+def test_without_a_model_nothing_can_be_started(entry):
+    engine, store, hook = make(None)
+    assert not engine.has_llm
+
+    async def go():
+        sid, _ = engine.start()
+        reply = await engine.handle(sid, ChooseEntry(entry))
+        assert reply.view == View.UNAVAILABLE and reply.state == State.START
+        rejected = await engine.handle(sid, MemberMessage(RAW))
+        assert rejected.error == ErrorCode.INVALID_EVENT and store.messages(sid) == ()
+        # The status entry of the same page still works.
+        return await engine.handle(sid, ChooseEntry("status"))
+
+    assert run(go()).view == View.ASK_TICKET
+    assert hook.submissions == []
+
+
+def test_real_client_schema_failure_retries_then_gives_up():
+    """End to end with app.llm.LLMClient: bad JSON is retried, then undone."""
     requests: list[httpx.Request] = []
 
     def server(request: httpx.Request) -> httpx.Response:
@@ -699,7 +704,7 @@ def test_real_client_schema_failure_retries_then_degrades():
 
     reply = run(go())
     assert len(requests) == 3
-    assert reply.degraded and reply.view == View.STATIC_FORM
+    assert reply.view == View.UNAVAILABLE
 
 
 # ------------------------------------------------------------------ input checks
@@ -795,7 +800,7 @@ def test_submit_hook_never_receives_raw_text():
     [sub] = hook.submissions
     found = strings(sub) + strings(hook)
     assert not [s for s in found if MARKER in s]
-    assert set(vars(sub)) == {"kind", "summary", "category", "degraded", "lang"}
+    assert set(vars(sub)) == {"kind", "summary", "category", "lang"}
     assert sub.summary == SUMMARY2  # exactly the confirmed text
     assert MARKER not in repr(sub)
 
@@ -877,14 +882,12 @@ def test_logs_carry_no_content(caplog):
         await engine.handle(sid, ChooseEntry("opinion"))
         await engine.handle(sid, MemberMessage(RAW))
         await engine.handle(sid, MemberMessage(RAW2))
-        await engine.handle(sid, StaticFormInput(SUMMARY, "hours"))
-        await engine.handle(sid, ConfirmDecision("confirm"))
         return sid
 
     sid = run(go())
     text = caplog.text + "".join(str(r.__dict__) for r in caplog.records)
     assert MARKER not in text and SUMMARY not in text and sid not in text
-    assert "task.degraded" in text
+    assert "task.llm_unavailable" in text
 
 
 def test_repr_of_state_and_replies_hide_content():
@@ -997,7 +1000,7 @@ def test_two_sessions_in_different_languages_do_not_mix():
         ja, _ = engine.start("ja")
         zh, _ = engine.start("zh")
         for sid in (ja, zh):
-            await engine.handle(sid, ChooseEntry("feedback"))
+            await engine.handle(sid, ChooseEntry("opinion"))
         await engine.handle(zh, MemberMessage(ZH_RAW))
         await engine.handle(ja, MemberMessage(RAW))
         await engine.handle(zh, ConfirmDecision("confirm"))
@@ -1005,24 +1008,22 @@ def test_two_sessions_in_different_languages_do_not_mix():
 
     run(go())
     prompts = PromptLoader()
-    systems = [m[0]["content"] for _, m in llm.calls]
+    systems = [m[0]["content"] for n, m in llm.calls if n == "anonymize"]
     assert systems == [prompts.load("anonymize", "zh"), prompts.load("anonymize", "ja")]
     assert [s.lang for s in hook.submissions] == ["zh", "ja"]
 
 
-def test_degraded_session_keeps_language():
-    engine, hook = make_bilingual(None)
+def test_failed_step_keeps_language():
+    engine, _ = make_bilingual(FakeLLM())
 
     async def go():
         sid, _ = engine.start("zh")
         await engine.handle(sid, ChooseEntry("opinion"))
         reply = await engine.handle(sid, MemberMessage(ZH_RAW))
-        assert reply.view == View.STATIC_FORM and reply.lang == "zh"
-        await engine.handle(sid, StaticFormInput("职场加班多。", "hours"))
-        return await engine.handle(sid, ConfirmDecision("confirm"))
+        assert reply.view == View.UNAVAILABLE
+        return reply
 
     assert run(go()).lang == "zh"
-    assert hook.submissions[0].lang == "zh" and hook.submissions[0].degraded
 
 
 def test_engine_rejects_inconsistent_language_setup(tmp_path):

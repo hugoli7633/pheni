@@ -4,7 +4,7 @@ Everything here runs as a **per-user LaunchAgent** (`gui/$UID`, no sudo) on the
 Mac mini: the local model (llama.cpp `llama-server`), the app and Caddy are
 supervised by launchd and restarted when they exit; Caddy is exposed through
 Tailscale Funnel. A fourth job (`com.pheni.upload`), once a day, moves the
-encrypted outbox to the representative's Google Drive with rclone. The model runs natively on the host (Metal GPU, PROJECT_SPEC
+confirmed opinions to the representative's Google Drive with rclone. The model runs natively on the host (Metal GPU, PROJECT_SPEC
 §9); the app only needs `PHENI_LLM_BASE_URL` pointing at it, so another
 OpenAI-compatible runtime can replace `com.pheni.llm` without code changes.
 
@@ -15,12 +15,12 @@ OpenAI-compatible runtime can replace `com.pheni.llm` without code changes.
 | `com.pheni.app.plist.template` | LaunchAgent for `uv run python -m app` (via `run-app.sh`) |
 | `com.pheni.caddy.plist.template` | LaunchAgent for Caddy (via `run-caddy.sh`) |
 | `com.pheni.llm.plist.template` | LaunchAgent for llama.cpp `llama-server` (via `run-llm.sh`) |
-| `com.pheni.upload.plist.template` | daily LaunchAgent (04:00) that moves `outbox/*.age` to Google Drive (via `run-upload.sh`) |
+| `com.pheni.upload.plist.template` | daily LaunchAgent (04:00) that moves `outbox/*.json` to Google Drive (via `run-upload.sh`) |
 | `run-app.sh` / `run-caddy.sh` / `run-llm.sh` / `run-upload.sh` | wrappers that source the 0600 env file (launchd cannot) and exec the service |
 | `install.sh` | render plists into `~/Library/LaunchAgents`, create the data dir (0700), `launchctl bootstrap` — idempotent, `--dry-run` supported, never sudo |
 | `uninstall.sh` | `launchctl bootout` + remove plists (data dir and model file kept) |
 | `funnel.md` | exposing Caddy `:8088` via Tailscale Funnel + the TLS-decrypting-proxy caveat |
-| `checklist.md` | go-live checklist (sleep, UPS, FileVault, keys, tests, …) |
+| `checklist.md` | go-live checklist (sleep, UPS, FileVault, access, tests, …) |
 
 ## Install
 
@@ -28,7 +28,6 @@ OpenAI-compatible runtime can replace `com.pheni.llm` without code changes.
 # 1. Create the env file FIRST (the wrappers refuse to start without it):
 mkdir -p ~/.config/pheni
 cat > ~/.config/pheni/pheni.env <<'EOF'
-PHENI_AGE_RECIPIENTS=age1...            # the representative's PUBLIC key(s)
 PHENI_DATA_DIR=$HOME/.local/share/pheni
 PHENI_CADDY_ROOT=<repo>/deploy/caddy
 PHENI_HTTP_BIND=127.0.0.1               # loopback-only listen; Funnel is the only inbound door (funnel.md)
@@ -87,11 +86,9 @@ llama-server -m "$PHENI_LLM_MODEL_PATH" -a "$PHENI_LLM_MODEL" \
   a flag. `PHENI_LLM_MODEL` is both the app's model name and the server alias,
   so the two cannot drift apart. `PHENI_LLM_PORT` (default 8090) must match
   the port in `PHENI_LLM_BASE_URL`; the wrapper warns otherwise.
-- It does **not** need `PHENI_AGE_RECIPIENTS`: the model holds no keys, and it
-  can be started and measured (`scripts/eval_model.py`) before the
-  representative's public key is set.
 - Loading the 14 GB of weights takes a while after boot. Until the model
-  answers, the app's circuit breaker serves the static form; launchd restarts
+  answers, the app takes no new opinions or feedback (ticket lookups work) and
+  starts again by itself once it does; launchd restarts
   the server whenever it exits (`KeepAlive`, at most every 10 s).
 - Upgrading llama.cpp: unpack the new official macOS arm64 release next to
   the old one (`~/.local/opt/llama.cpp/llama-bNNNNN/`, after checking its
@@ -100,20 +97,22 @@ llama-server -m "$PHENI_LLM_MODEL_PATH" -a "$PHENI_LLM_MODEL" \
 
 ## Outbox upload (`com.pheni.upload`)
 
-PROJECT_SPEC §2 / §6: encrypted summary (age) → rclone → the representative's
-personal Google Drive. The app only writes `$PHENI_DATA_DIR/outbox/*.age`
-(atomically: a `.tmp` file renamed into place) and makes no network call for
+PROJECT_SPEC §2 / §6: confirmed, anonymised summary → rclone → the representative's
+personal Google Drive. The app only writes `$PHENI_DATA_DIR/outbox/*.json`
+(plaintext, mode 0600; atomically: a `.tmp` file renamed into place, and a
+`.tmp` left by a crash is deleted when the app starts) and makes no network call for
 this; a separate launchd job, once a day at 04:00 and once at load, runs
 `run-upload.sh`:
 
 ```sh
 "${PHENI_RCLONE:-rclone}" move "$PHENI_DATA_DIR/outbox" "${PHENI_RCLONE_REMOTE:-gdrive:pheni-outbox}" \
-  --include '*.age' --min-age 24h -q --stats 0 --retries 3
+  --include '*.json' --min-age 24h -q --stats 0 --retries 3
 ```
 
 - **Whole days only.** For stronger anonymity the app sets each file's time to
   00:00 JST of the opinion's date, and `--min-age 24h` takes only days that are
-  over. The representative sees an opinion the next day at the latest; an
+  over. So an opinion submitted at any time of day D (its file is 28 hours old at
+  04:00 on D+1, 4 hours at 04:00 on D) is uploaded at 04:00 on D+1; an
   opinion not uploaded yet is lost if the Mac's disk fails that day.
 - **Asleep or switched off at 04:00**: launchd runs the job on wake-up; after a
   shutdown it runs at the next login (`RunAtLoad`). Either way it uploads what
@@ -127,10 +126,11 @@ this; a separate launchd job, once a day at 04:00 and once at load, runs
   apart (`PHENI_UPLOAD_RETRY_WAIT_S`), then leaves the rest for the next day's
   run and exits 1 (`last exit code` in `launchctl print`). A missing
   outbox dir (nothing submitted yet) exits 0 quietly.
-- Only ciphertext leaves the machine. The env file is sourced *without*
-  exporting, so rclone sees no app setting; the job never prints env values
-  or tokens. rclone runs with `-q`, so `logs/upload.log` holds only error
-  lines (its stdout goes to `/dev/null`).
+- Only `*.json` files of the outbox leave the machine. The env file is sourced
+  *without* exporting, so rclone sees no app setting; the job never prints env
+  values or tokens. rclone's own error lines name files, so the daily run drops
+  them: `logs/upload.log` holds only the script's fixed messages with rclone's
+  exit code. To see the reason of a failure, run `run-upload.sh --now`.
 - `PHENI_RCLONE_REMOTE` (env file, default `gdrive:pheni-outbox`) names the
   destination; `PHENI_RCLONE` (baked into the plist by `install.sh`, default
   `~/.local/bin/rclone`) names the binary.
@@ -153,7 +153,8 @@ rclone lsd gdrive:                       # pheni-outbox is listed
 `scope=drive.file` means the token on the mini can see and change only files
 it uploaded, not the rest of the representative's Drive. The token lives in
 `~/.config/rclone/rclone.conf` (0600); it is the only credential the upload
-needs, and it cannot decrypt anything (the age private key stays offline).
+needs. Whoever holds it can read the uploaded opinions, so protect it like
+them.
 
 The representative pulls on their own machine with
 `rclone sync gdrive:pheni-outbox ~/pheni-work/inbox` (docs/handover.md §3),
@@ -218,7 +219,7 @@ date +%z                                      # +0900
 ls -lT "${PHENI_DATA_DIR:-$HOME/.local/share/pheni}/outbox"
 ```
 
-`.age` files still in the outbox need no manual step: loading the job runs the
+Files still in the outbox need no manual step: loading the job runs the
 script once, which sets their times to 00:00 of their date and uploads those of
 completed days; the rest follow at 04:00 the next morning. To roll back, copy
 the backup over `$P` and repeat step 3.
@@ -228,12 +229,10 @@ the backup over `$P` and repeat step 3.
 The wrappers (`run-app.sh`, `run-caddy.sh`, `run-llm.sh`, `run-upload.sh`)
 refuse to start — exit 1, message without echoing values — when the env file:
 
-1. is group/world readable (`chmod 600` it);
-2. has an empty `PHENI_AGE_RECIPIENTS` (app and Caddy only; see above for
-   why the model does not need it; the upload job instead needs
-   `PHENI_DATA_DIR`);
-3. contains `AGE-SECRET-KEY` in any letter case (private keys stay offline —
-   privacy constraint 4).
+1. is group/world readable (`chmod 600` it), or
+2. has an empty `PHENI_DATA_DIR` (upload job only).
+
+`PHENI_AGE_RECIPIENTS`, needed before 0.1.14, is ignored and can be removed.
 
 `run-llm.sh` also refuses a missing `PHENI_LLM_MODEL_PATH` file, a
 non-numeric or privileged `PHENI_LLM_PORT`, and a `PHENI_LLM_MODEL` with
@@ -246,7 +245,7 @@ the plists set `Umask` 077 so the log files launchd opens are owner-only too.
 
 `__DATA_DIR__/logs/` holds `app.log`, `app-error.log` (app stdout/stderr),
 `caddy.log` (Caddy stderr; its stdout goes to `/dev/null`), `upload.log`
-(rclone errors only) and `llm.log`
+(fixed messages and rclone's exit code) and `llm.log`
 (llama-server stderr: load log, errors, request status lines from
 `127.0.0.1`; stdout goes to `/dev/null`). The app logs only event type,
 duration and error code, Caddy has no access-log directive, and llama-server

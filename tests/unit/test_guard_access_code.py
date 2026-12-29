@@ -233,7 +233,7 @@ def _ctx(action: str, cookie: str | None = None, flags: ControlFlags = NORMAL, *
 
 def test_layer_gates_everything_but_lang_and_abandon(tmp_path):
     layer = _layer(tmp_path, Clock(), {"in"})
-    for action in ("view", "start", "message", "static_form", "confirm", "ticket"):
+    for action in ("view", "start", "message", "confirm", "ticket"):
         d = run(layer.check(_ctx(action)))
         assert d is not None and d.view == "access_code" and d.error_code == "GUARD_ACCESS_REQUIRED"
         assert run(layer.check(_ctx(action, "in"))) is None
@@ -321,11 +321,8 @@ def test_build_guard_dev_mode_without_code_disables_layer(tmp_path, capture):
 
 
 def test_entrypoint_refuses_to_start_without_code(tmp_path, monkeypatch):
-    from pyrage import x25519
-
     import app.__main__ as entry
 
-    monkeypatch.setenv("PHENI_AGE_RECIPIENTS", str(x25519.Identity.generate().to_public()))
     monkeypatch.setenv("PHENI_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("PHENI_DEV_FAKE_STORAGE", raising=False)
     monkeypatch.setattr(entry, "configure_logging", lambda: None)
@@ -607,7 +604,7 @@ def test_throttle_on_the_web(gated):
     assert r.status_code == 429 and "1 分ほど" in r.text
 
 
-@pytest.mark.parametrize("path,field", [("/message", "text"), ("/form", "summary")])
+@pytest.mark.parametrize("path,field", [("/message", "text"), ("/confirm", "note")])
 @pytest.mark.parametrize("lang", ["ja", "zh"])
 def test_text_sent_after_expiry_is_given_back_once(gated, logs, tmp_path, path, field, lang):  # noqa: F811
     b, guard = gated()

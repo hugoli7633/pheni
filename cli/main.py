@@ -1,7 +1,7 @@
 """``pheni`` entry point: dispatch to representative-side subcommands.
 
-Currently ``decrypt``, ``summarize``, ``draft``, ``ticket``, ``publish`` and
-``feedback`` (PROJECT_SPEC.md §7). Each lives in its own module under ``cli/``
+Currently ``summarize``, ``draft``, ``ticket`` and ``publish``
+(PROJECT_SPEC.md §7). Each lives in its own module under ``cli/``
 and registers a subparser in :func:`_build_parser`.
 Exit codes: 0 ok, 2 usage/data error (argparse's own error code is 2 too).
 """
@@ -12,7 +12,7 @@ import argparse
 import sys
 from collections.abc import Sequence
 
-from cli import decrypt, draft, feedback, publish, summarize, ticket
+from cli import draft, publish, summarize, ticket
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -21,12 +21,10 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Representative's offline tools for フェニ酱 (PROJECT_SPEC §7).",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
-    decrypt.register(subparsers)
     summarize.register(subparsers)
     draft.register(subparsers)
     ticket.register(subparsers)
     publish.register(subparsers)
-    feedback.register(subparsers)
     return parser
 
 

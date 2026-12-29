@@ -8,14 +8,14 @@ anonymised summary that the member confirms before anything is kept.
 
 - Requirements: [PROJECT_SPEC.md](PROJECT_SPEC.md)
 - Rules for contributors and agents: [CLAUDE.md](CLAUDE.md)
-- Status: **P0–P4 implemented** (state machine, web UI with guard, age-encrypted storage, tickets, representative CLI, feedback → public GitHub issues)
+- Status: **P0–P4 implemented** (state machine, web UI with guard, access-restricted storage, tickets, representative CLI, feedback → public GitHub issues)
 
 ## Privacy constraints (enforced by `tests/privacy/`)
 
 1. No identity: no login, no name/email. IPs exist only as an in-memory HMAC with a daily-rotating random salt.
 2. Raw conversation lives only in process memory and is wiped on end, idle timeout, max age and shutdown.
 3. Logs contain only event type, duration and error code. Access logs are off.
-4. Only member-confirmed, anonymised summaries are kept, age-encrypted with a public key (P1). Exception (owner decision 2026-12-16, [PROJECT_SPEC §1](PROJECT_SPEC.md)): feedback about the system (kind=feedback) is anonymised by the local LLM and, after the member is told it will be public and confirms, is published unencrypted as a public GitHub issue (label `member-feedback`) containing only the confirmed anonymised text and its language.
+4. Only member-confirmed, anonymised summaries are kept, in plaintext with a fixed set of fields and the date (Japan time), in owner-only files (0600 in a 0700 folder) until they are moved to the representative's Google Drive. Raw conversation, unconfirmed drafts, text the local LLM has not anonymised, identity data and times of day are never written to disk. The server's disk is not encrypted as a whole: an administrator who can log in to it can read confirmed summaries, and members are told so. Feedback about the system (kind=feedback, owner decision 2026-12-16, [PROJECT_SPEC §1](PROJECT_SPEC.md)) is anonymised by the local LLM and, after the member is told it will be public and confirms, is published as a public GitHub issue (label `member-feedback`) containing only the confirmed anonymised text and its language.
 5. The chat service calls no external AI; its only egress is the configured local OpenAI-compatible endpoint. Exception ([PROJECT_SPEC §1](PROJECT_SPEC.md)): system feedback published as public GitHub issues is public and may be read by maintainers and coding AIs; the chat service still calls no external AI, and its only other egress is the GitHub API, used solely to publish these issues.
 6. Every page shows the deployed commit hash.
 
@@ -29,9 +29,9 @@ app/
   guard/           guard harness: access code, rate limits, circuit breaker, off-topic checks
   task/            state machine; in-memory session store
   llm/             OpenAI-compatible client, egress allowlist, input wrapping
-  storage/         age encryption, outbox, ticket index, submit hook, feedback-issue queue, GitHub issues client
+  storage/         opinion outbox (owner-only files), ticket index, submit hook, feedback-issue queue, GitHub issues client
   web/             FastAPI + Jinja2 + HTMX pages; locales/ (UI text), static/ (vendored htmx)
-scripts/           dev_run.sh, throwaway dev key + decrypt helpers
+scripts/           dev_run.sh, model evaluation, privacy PR scope check
 prompts/           public per-state prompts
 config/            limits / categories / announcements tables
 cli/               representative's offline tools
@@ -66,53 +66,35 @@ python -m app
 
 ## Full local flow (development)
 
-Everything below stays on your machine. The age key here is a **throwaway
-test key**; the representative's real key pair is generated offline and only
-its public half is ever configured on a server.
+Everything below stays on your machine.
 
 1. Start a local OpenAI-compatible model server, e.g. Ollama
    (`ollama serve`, `ollama pull qwen2.5:7b-instruct`), and point the app at
    it in `.env` (`PHENI_LLM_BASE_URL`, `PHENI_LLM_MODEL`). If your server does
    not support `response_format: json_schema`, set
    `PHENI_LLM_RESPONSE_FORMAT=json_object`.
-2. Generate a throwaway key pair. The private key goes to
-   `data/dev-keys/age-identity.key` (git-ignored, mode 0600, outside the
-   app's data dir); the public key is exported for this shell:
-
-   ```sh
-   eval "$(uv run python scripts/dev_keygen.py)"
-   # or, with the age CLI:  age-keygen -o data/dev-keys/age-identity.key
-   #   export PHENI_AGE_RECIPIENTS=$(age-keygen -y data/dev-keys/age-identity.key)
-   ```
-3. Run the app (plain HTTP on 127.0.0.1, so the cookie's Secure flag is off;
+2. Run the app (plain HTTP on 127.0.0.1, so the cookie's Secure flag is off;
    data goes to `data/dev/`):
 
    ```sh
    scripts/dev_run.sh                  # http://127.0.0.1:8000/
    ```
-   Without a key at all: `PHENI_DEV_FAKE_STORAGE=1 scripts/dev_run.sh` keeps
+   To write nothing to disk: `PHENI_DEV_FAKE_STORAGE=1 scripts/dev_run.sh` keeps
    submissions in memory and shows a yellow DEV banner.
-4. In the browser: 「意見を伝える」 → describe something → answer the
+3. In the browser: 「意見を伝える」 → describe something → answer the
    follow-up → check the anonymised summary (try 「修正する」 with a note) →
    「この内容で送信する」 → note the ticket number. Then 「進捗を確認する」 with
-   that number shows 受付済み. Stop the model server mid-flow to see the
-   degraded static form.
-5. Check what was stored. Only `data/dev/outbox/*.age` (ciphertext) and
-   `data/dev/tickets.sqlite3` (ticket hash → status, date) exist. Decrypt
-   with the **test** identity:
-
-   ```sh
-   uv run python scripts/dev_decrypt.py
-   # or: age -d -i data/dev-keys/age-identity.key data/dev/outbox/<file>.age
-   ```
-   You get `{"schema", "ticket", "kind", "category", "summary", "degraded",
-   "date"}` and nothing the member typed verbatim.
-6. Clean up: `rm -rf data/dev data/dev-keys`.
+   that number shows 受付済み. Stop the model server mid-flow to see
+   the typed text given back and, after three failures, the intake paused.
+4. Check what was stored: `data/dev/outbox/<uuid>.json` (mode 0600, file time
+   00:00) holds exactly `{"schema", "ticket", "kind", "category", "summary",
+   "lang", "date"}` and nothing the member typed verbatim;
+   `data/dev/tickets.sqlite3` holds ticket hash → status, date.
+5. Clean up: `rm -rf data/dev`.
 
 Production runs `python -m app` behind Caddy over HTTPS with
-`PHENI_COOKIE_SECURE=1` (the default) and the representative's real public
-key; it refuses to start without a valid `PHENI_AGE_RECIPIENTS`, and in
-production mode also refuses to start without a configured access code
+`PHENI_COOKIE_SECURE=1` (the default); it refuses to start without a
+configured access code
 (`PHENI_DATA_DIR/access_code.json`, see `docs/handover.md` §4.8).
 
 ### Web layer notes
@@ -138,65 +120,41 @@ production mode also refuses to start without a configured access code
 ## Representative CLI
 
 The representative's offline tools (PROJECT_SPEC §7) install as `pheni`.
-Today it has the `decrypt`, `summarize`, `draft`, `ticket`, `publish` and `feedback` commands.
-
-### `pheni decrypt` — the only place the private key lives
-
-Runs **only on the representative's own computer** (PROJECT_SPEC §1.4). The
-private key is passed with `--identity` (a required flag; it is never read
-from an environment variable) and never leaves the machine. Sync the `.age`
-files from your Google Drive with rclone yourself — this command does not
-call rclone.
-
-```sh
-# 1. Sync the encrypted summaries (your own rclone setup):
-#    rclone sync gdrive:pheni-outbox ~/pheni-work/inbox   (outside the repo)
-# 2. The identity file must be private (owner-only), or the command refuses:
-chmod 600 ~/.config/pheni/age-identity.key
-# 3. Decrypt into a fresh private temp directory (printed at the end):
-pheni decrypt --in ~/pheni-work/inbox --identity ~/.config/pheni/age-identity.key
-#    ... or choose the folder yourself (it must not exist or be empty):
-pheni decrypt --in ~/pheni-work/inbox --identity ~/.config/pheni/age-identity.key \
-  --out ~/pheni-work/decrypted   # must be outside any git working tree
-```
-
-Output: `submissions.jsonl` (one confirmed summary per line, sorted by date
-then ticket) plus `summary.txt` (counts per kind / category / lang /
-degraded) and `sources.json` (record id → the `.age` file names it came
-from, so `pheni feedback done` can name the Drive file to delete; local use
-only, never share it). All are written mode 0600 into a mode 0700 folder,
-and `--out` inside a git working tree is refused. A file that
-fails to decrypt or fails schema validation (versions 1 and 2) is reported
-by file name only, counted, and skipped. When done, **delete the output
-folder** — it holds plaintext summaries.
-
-Exit codes: 0 all files ok, 1 at least one file failed, 2 usage error (e.g.
-identity file is group-/world-readable, or `--out` is not empty).
+Today it has the `summarize`, `draft`, `ticket` and `publish` commands.
 
 ### `pheni summarize` — cluster summaries into themes with the local LLM
 
-Reads the `submissions.jsonl` that `pheni decrypt` produced and asks the
-**local** LLM (the same `PHENI_LLM_BASE_URL` / `PHENI_LLM_MODEL` /
+Runs on the representative's own computer. Reads the opinion files
+(`<uuid>.json`) that you synced from your Google Drive with rclone yourself —
+this command does not call rclone — and asks the **local** LLM (the same `PHENI_LLM_BASE_URL` / `PHENI_LLM_MODEL` /
 `PHENI_LLM_API_KEY` settings and egress allowlist as the chat service — never
 a hosted AI) to merge near-duplicate opinions into themes, per category.
 Batches of at most 20 summaries per call; returned ticket ids are validated
 against the input and counts are recomputed from them. If the LLM is
 unavailable or answers with invalid JSON, the report degrades gracefully: the
 category is listed without themes and marked
-`(LLM unavailable: themes not generated)`. Degraded (member-written, not
-LLM-anonymised) submissions are marked in the report so you review them
-first.
+`(LLM unavailable: themes not generated)`.
+
+Every file in the folder must be a complete opinion with exactly the known
+fields. Otherwise the command names each bad file with the reason and writes no
+report, so that no opinion goes missing unnoticed. Hidden files and Markdown
+files are passed over.
 
 ```sh
-pheni summarize --in ~/pheni-work/decrypted      # -> <in>/summary_report.md
-pheni summarize --in ~/pheni-work/decrypted --kind feedback --lang zh --out ~/pheni-work/report.md
+# Outside the repo, owner-only: these files are plaintext.
+mkdir -p ~/pheni-work && chmod 700 ~/pheni-work
+rclone sync gdrive:pheni-outbox ~/pheni-work/inbox
+pheni summarize --in ~/pheni-work/inbox --out ~/pheni-work/summary_report.md
+#   --lang zh for a Chinese report
 ```
 
 `--out` defaults to `<in>/summary_report.md` and is created mode 0600 with
-`O_EXCL` (an existing file is never overwritten). stdout carries only the
+`O_EXCL` (an existing file is never overwritten); keep it out of the synced
+folder, where the next `rclone sync` would delete it. stdout carries only the
 output path and totals — never summary text. Exit codes: 0 ok (including the
-LLM-unavailable fallback), 2 usage/data error (missing input, `--out`
-exists, no valid submissions).
+LLM-unavailable fallback), 2 usage/data error (missing or empty folder, a file
+that is not a valid opinion, `--out` exists). When done, delete the synced
+copies and the report.
 
 ### `pheni draft` — draft agenda items / an opinion letter with Claude
 
@@ -211,11 +169,11 @@ A raw `summary_report.md` always lists ticket ids, so make a share copy
 first, read it, then draft from that copy:
 
 ```sh
-pheni draft --prepare --in ~/pheni-work/decrypted/summary_report.md
-#   -> summary_report.share.md (no network): ticket ids, the degraded list,
-#      unassigned and LLM-fallback listings removed. Read it and edit by hand.
-pheni draft --in ~/pheni-work/decrypted/summary_report.share.md --dry-run   # print the request body, send nothing
-pheni draft --in ~/pheni-work/decrypted/summary_report.share.md --kind letter --lang zh
+pheni draft --prepare --in ~/pheni-work/summary_report.md
+#   -> summary_report.share.md (no network): ticket ids, unassigned
+#      and LLM-fallback listings removed. Read it and edit by hand.
+pheni draft --in ~/pheni-work/summary_report.share.md --dry-run   # print the request body, send nothing
+pheni draft --in ~/pheni-work/summary_report.share.md --kind letter --lang zh
 #   shows the exact request body, asks y/N (skip with --yes), writes draft_letter_zh.md
 ```
 
@@ -233,7 +191,7 @@ pheni draft --in ~/pheni-work/decrypted/summary_report.share.md --kind letter --
   ```sh
   security add-generic-password -a "$USER" -s pheni-anthropic -w   # prompts for the key once
   ANTHROPIC_API_KEY="$(security find-generic-password -a "$USER" -s pheni-anthropic -w)" \
-    pheni draft --in ~/pheni-work/decrypted/summary_report.share.md
+    pheni draft --in ~/pheni-work/summary_report.share.md
   ```
 - **Model:** `PHENI_DRAFT_MODEL`, default `claude-opus-5-5`.
 - **Output:** `--out`, default `draft_<kind>_<lang>.md` next to `--in`, mode
@@ -245,31 +203,6 @@ pheni draft --in ~/pheni-work/decrypted/summary_report.share.md --kind letter --
 `--kind letter` drafts an opinion letter to the company. Exit codes: 0 ok
 (also `--dry-run` and answering N), 1 API failure (one message each for
 401/403, 429, 5xx, timeout / network, refusal), 2 usage or data error.
-
-### `pheni feedback` — encrypted member feedback → local agent brief
-
-This command now handles only **encrypted** system feedback (kind=feedback):
-degraded feedback (the static form used when the LLM is unavailable, not
-LLM-anonymised) and feedback stored before 2026-12-16. It turns those records
-from a `pheni decrypt` folder into a local task brief for a coding agent
-(PROJECT_SPEC §8). Confirmed, LLM-anonymised feedback is published as public
-GitHub issues labelled [`member-feedback`](https://github.com/hugoli7633/pheni/issues?q=label%3Amember-feedback)
-instead, so `pheni feedback` never sees them. Full walkthrough (in
-Chinese): [docs/feedback-flow.md](docs/feedback-flow.md).
-
-```sh
-pheni feedback list ~/pheni-work/decrypted                  # id, date, first line (opinions skipped)
-pheni feedback brief ~/pheni-work/decrypted <id> [--out FILE]
-pheni feedback done ~/pheni-work/decrypted <id> [--yes]     # delete after handling (§6)
-```
-
-The brief (mode 0600, `O_EXCL`, refused inside a git working tree) holds the
-feedback text, the rules the agent must follow and a PR template. For these
-encrypted records, **the feedback text must never go into the public repo**
-— issues, PR bodies and commits refer to it only as "member feedback".
-`done` removes the record from
-`submissions.jsonl` and the default brief, and prints the `.age` file name to
-delete from Google Drive (from `sources.json`). Exit codes: 0 ok, 1 `done` cancelled, 2 usage/data error.
 
 ### `pheni ticket` — statuses against the ticket index
 
@@ -353,7 +286,7 @@ No test touches the network.
 
 ### Pending privacy checks
 
-Checks that need later-phase code (age encryption, ticket index, state
+Checks that need later-phase code (ticket index, state
 machine, rate limiter...) live in `tests/privacy/test_pending.py` as
 `@pytest.mark.pending(phase=..., constraint=..., reason=...)`. They are listed
 in a **PENDING privacy constraints** section at the end of every run. Any

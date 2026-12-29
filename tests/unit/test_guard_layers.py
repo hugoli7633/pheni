@@ -186,6 +186,10 @@ def _ctx(action: str, flags: ControlFlags = NORMAL, **form: str) -> GuardContext
     return GuardContext(request=None, action=action, form=form, now=0.0, flags=flags)  # type: ignore[arg-type]
 
 
+def _control_layer() -> ControlLayer:
+    return ControlLayer(CircuitBreaker(BreakerLimits(), clock=Clock()))
+
+
 @pytest.mark.parametrize(
     ("flags", "action", "form", "allowed"),
     [
@@ -208,8 +212,26 @@ def _ctx(action: str, flags: ControlFlags = NORMAL, **form: str) -> GuardContext
     ],
 )
 def test_control_layer_matrix(flags, action, form, allowed):
-    decision = run(ControlLayer().check(_ctx(action, flags, **form)))
+    decision = run(_control_layer().check(_ctx(action, flags, **form)))
     assert (decision is None) == allowed
+
+
+@pytest.mark.parametrize("state", [BreakerState.OPEN, BreakerState.HALF_OPEN])
+def test_open_breaker_keeps_only_new_conversations_out(state):
+    layer = _control_layer()
+    for _ in range(3):
+        layer.breaker.record_failure(1.0)
+    layer.breaker.state = state
+    for entry in ("opinion", "feedback"):
+        d = run(layer.check(_ctx("start", entry=entry)))
+        if state == BreakerState.HALF_OPEN:  # its first call is the probe
+            assert d is None
+        else:
+            assert d is not None and d.error_code == "GUARD_LLM_UNAVAILABLE"
+            assert (d.status_code, d.view) == (503, "unavailable")
+    assert run(layer.check(_ctx("start", entry="status"))) is None
+    for action in ("view", "lang", "message", "confirm", "ticket", "abandon"):
+        assert run(layer.check(_ctx(action))) is None
 
 
 # ---------------------------------------------------------------- input
@@ -236,8 +258,7 @@ def test_input_layer():
     assert d is not None and d.error_code == "GUARD_INPUT_PASTE"
     d = check(note="x" * 11)
     assert d is not None and d.error_code == "GUARD_INPUT_TOO_LONG"
-    assert check(summary="x" * 50) is None  # summary has the engine's own limit
-    d = check(summary="bin\x00")
+    d = check(ticket="bin\x00")
     assert d is not None and d.error_code == "GUARD_INPUT_BINARY"
     assert has_binary("\r\n\t") is False
 
@@ -290,7 +311,7 @@ def test_session_rate_token_bucket():
     assert not d2.allowed and d2.error_code == "GUARD_RATE_SESSION" and d2.keep_draft
     # Other sessions and non-LLM actions are not affected.
     assert run(g.check_parts("message", {"text": "残業"}, "live-2")).allowed
-    assert run(g.check_parts("static_form", {"summary": "s"}, "live-1")).allowed
+    assert run(g.check_parts("confirm", {"action": "confirm"}, "live-1")).allowed
     assert run(g.check_parts("confirm", {"action": "confirm"}, "live-1")).allowed
     clock.t += 2
     assert run(g.check_parts("message", {"text": "残業が多い"}, "live-1")).allowed
@@ -600,6 +621,77 @@ def test_breaker_without_health_uses_next_call_as_probe():
     assert breaker.state == BreakerState.OPEN and inner.calls == 4
     clock.t += 10
     assert run(llm.complete_json(MSGS, Out)).ok
+    assert breaker.state == BreakerState.CLOSED
+
+
+def _open_breaker(clock: Clock) -> CircuitBreaker:
+    breaker = CircuitBreaker(BreakerLimits(cooldown_seconds=60), clock=clock)
+    for _ in range(3):
+        breaker.record_failure(1.0)
+    assert breaker.state == BreakerState.OPEN and breaker.refusing
+    return breaker
+
+
+def test_breaker_recovers_without_any_member_call():
+    clock = Clock()
+    breaker = _open_breaker(clock)
+    answers = [False, True]
+    probes = 0
+
+    async def health() -> bool:
+        nonlocal probes
+        probes += 1
+        return answers.pop(0)
+
+    run(breaker.recover(health))
+    assert probes == 0 and breaker.refusing  # still cooling down
+    clock.t += 60
+    run(breaker.recover(health))
+    assert probes == 1 and breaker.state == BreakerState.OPEN  # and a new cool-down
+    run(breaker.recover(health))
+    assert probes == 1
+    clock.t += 60
+    run(breaker.recover(health))
+    assert probes == 2 and breaker.state == BreakerState.CLOSED and not breaker.refusing
+    run(breaker.recover(health))
+    assert probes == 2  # nothing to do while closed
+
+
+def test_breaker_without_health_lets_the_next_conversation_probe():
+    clock = Clock()
+    breaker = _open_breaker(clock)
+    run(breaker.recover(None))
+    assert breaker.refusing
+    clock.t += 60
+    run(breaker.recover(None))
+    assert breaker.state == BreakerState.HALF_OPEN and not breaker.refusing
+    breaker.record_failure(1.0)
+    assert breaker.refusing
+
+
+def test_cancelled_probe_does_not_block_later_ones():
+    clock = Clock()
+    breaker = _open_breaker(clock)
+    clock.t += 60
+
+    async def stuck() -> bool:
+        await asyncio.Event().wait()
+        return True
+
+    async def fine() -> bool:
+        return True
+
+    async def go() -> None:
+        task = asyncio.create_task(breaker.recover(stuck))
+        await asyncio.sleep(0)
+        assert breaker.refusing
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        clock.t += 60
+        await breaker.recover(fine)
+
+    run(go())
     assert breaker.state == BreakerState.CLOSED
 
 

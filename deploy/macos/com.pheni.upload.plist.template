@@ -5,7 +5,7 @@
 
   Once a day at 04:00 (system time; the Mac must be set to Japan time) runs
   deploy/macos/run-upload.sh, which sources the 0600 env file and runs
-  `rclone move` from $PHENI_DATA_DIR/outbox (*.age only, completed days only)
+  `rclone move` from $PHENI_DATA_DIR/outbox (*.json only, completed days only)
   to the representative's Google Drive. Asleep at 04:00: launchd runs it on
   wake-up. Switched off at 04:00: RunAtLoad runs it at the next login.
   Not KeepAlive: the job runs and exits; a failed upload is retried by the
@@ -44,8 +44,8 @@
 	<!-- 077: launchd creates the log file below itself; keep it owner-only. -->
 	<key>Umask</key>
 	<integer>63</integer>
-	<!-- rclone runs with -q (errors only) and no stats, so this holds only
-	     error lines: no conversation content, no client IPs. -->
+	<!-- Only the script's fixed messages: rclone's own output is dropped, as
+	     it would name files. -->
 	<key>StandardOutPath</key>
 	<string>/dev/null</string>
 	<key>StandardErrorPath</key>

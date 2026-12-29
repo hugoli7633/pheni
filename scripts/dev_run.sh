@@ -4,7 +4,7 @@
 # this to serve real members.
 #
 #   scripts/dev_run.sh                         # reads .env if present
-#   PHENI_DEV_FAKE_STORAGE=1 scripts/dev_run.sh  # no age key: in-memory fake
+#   PHENI_DEV_FAKE_STORAGE=1 scripts/dev_run.sh  # nothing on disk: in-memory fake
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -31,15 +31,6 @@ case "$PHENI_HOST" in
     fi
     ;;
 esac
-
-if [ -z "${PHENI_AGE_RECIPIENTS:-}" ] && [ "${PHENI_DEV_FAKE_STORAGE:-0}" != "1" ]; then
-  cat >&2 <<'MSG'
-dev_run: PHENI_AGE_RECIPIENTS is not set.
-  Throwaway test key:  eval "$(uv run python scripts/dev_keygen.py)"
-  Or no encryption:    PHENI_DEV_FAKE_STORAGE=1 scripts/dev_run.sh
-MSG
-  exit 1
-fi
 
 echo "dev_run: LLM endpoint $PHENI_LLM_BASE_URL (model ${PHENI_LLM_MODEL:-local-model})" >&2
 echo "dev_run: data dir $PHENI_DATA_DIR; open http://$PHENI_HOST:$PHENI_PORT/" >&2

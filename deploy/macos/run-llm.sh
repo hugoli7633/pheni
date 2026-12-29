@@ -22,9 +22,7 @@
 # arguments below, never the app's settings (e.g. PHENI_LLM_API_KEY), and no
 # LLAMA_ARG_* line in the env file can change a flag. The host is fixed to
 # 127.0.0.1 and is not configurable. Nothing below ever prints an env value —
-# only fixed messages and file paths. PHENI_AGE_RECIPIENTS is not required
-# here: the model holds no keys, and it must be able to start (and be
-# measured) before the representative's public key is set.
+# only fixed messages and file paths.
 set -u
 umask 077
 
@@ -39,17 +37,13 @@ die() {
 [ -f "$ENV_FILE" ] || die "env file not found: $ENV_FILE (copy deploy/macos/README.md's example, chmod 600 it)"
 
 # Same checks as run-app.sh: the shared env file must not leak to other local
-# users and must never hold a private key (constraint 4).
+# users.
 PERMS=$(stat -f '%Lp' "$ENV_FILE" 2>/dev/null) ||
 	PERMS=$(stat -c '%a' "$ENV_FILE" 2>/dev/null) ||
 	die "cannot stat $ENV_FILE"
 PERM_DEC=$(printf '%d' "0$PERMS" 2>/dev/null) || die "cannot parse mode of $ENV_FILE"
 if [ $((PERM_DEC & 0077)) -ne 0 ]; then
 	die "$ENV_FILE is group/world readable (mode $PERMS); run: chmod 600 '$ENV_FILE'"
-fi
-
-if grep -qi 'AGE-SECRET-KEY' "$ENV_FILE"; then
-	die "$ENV_FILE contains an AGE-SECRET-KEY (any case); the server must hold only age PUBLIC keys"
 fi
 
 # Not `set -a`: the values stay shell variables and are not exported.

@@ -1,9 +1,4 @@
-"""End-to-end web flows: TestClient + fake LLM + real age storage (no network).
-
-The age identity here is generated per test and only ever exists in memory:
-decrypting the queued file is something only tests (and the representative's
-offline tools) do.
-"""
+"""End-to-end web flows: TestClient + fake LLM + real storage (no network)."""
 
 from __future__ import annotations
 
@@ -16,18 +11,14 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
-import pyrage
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
-from pyrage import x25519
 
 from app.config import load_settings
 from app.llm import LLMErrorCode, LLMResult
 from app.logs import configure_logging
-from app.storage.queue import AGE_MAGIC
 from app.task import State
-from app.task.schemas import MAX_SUMMARY_CHARS
 from app.web.main import create_app
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -39,7 +30,6 @@ FEEDBACK_RAW = "ボタンが小さくて押しにくい rawmark-fb01"
 SUMMARY = "ある部署で、上司から定期的に残業を求められている。"
 SUMMARY2 = "ある部署で残業の強要がある。"
 FB_SUMMARY = "画面のボタンが押しにくいという意見。"
-STATIC_SUMMARY = "職場で残業が多いと感じている。"
 QUESTION = "どのくらいの頻度で起きていますか？"
 TICKET_RE = re.compile(r'<p class="ticket-id" id="ticket-id">([0-9A-Z-]+)</p>')
 CSRF_RE = re.compile(r'name="csrf" value="([^"]+)"')
@@ -54,7 +44,7 @@ class Fail:
 
 
 class FakeLLM:
-    """Scripted per schema name; the last item repeats. Fail() -> degraded result."""
+    """Scripted per schema name; the last item repeats. Fail() -> no result."""
 
     def __init__(self, **script: list[Any]) -> None:
         self.script = {k: list(v) for k, v in script.items()}
@@ -95,14 +85,6 @@ def opinion_llm() -> FakeLLM:
 
 
 # ---------------------------------------------------------------- fixtures
-
-
-@pytest.fixture
-def identity(monkeypatch) -> x25519.Identity:
-    ident = x25519.Identity.generate()
-    monkeypatch.setenv("PHENI_AGE_RECIPIENTS", str(ident.to_public()))
-    monkeypatch.delenv("PHENI_DEV_FAKE_STORAGE", raising=False)
-    return ident
 
 
 @pytest.fixture
@@ -177,20 +159,19 @@ def outbox_files(tmp_path: Path) -> list[Path]:
     return sorted((tmp_path / "data" / "outbox").glob("*"))
 
 
-def decrypt(path: Path, ident: x25519.Identity) -> dict[str, Any]:
-    data = path.read_bytes()
-    assert data.startswith(AGE_MAGIC)
-    return json.loads(pyrage.decrypt(data, [ident]).decode("utf-8"))
+def saved(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def all_disk_bytes(root: Path) -> bytes:
     return b"".join(p.read_bytes() for p in root.rglob("*") if p.is_file())
 
 
-def assert_no_member_text_on_disk(tmp_path: Path) -> None:
+def assert_no_member_text_on_disk(tmp_path: Path, *, confirmed: str = "") -> None:
+    """Nothing the member typed; of the model's texts only the confirmed one."""
     blob = all_disk_bytes(tmp_path)
-    for needle in (MARKER, "田中", SUMMARY, SUMMARY2, FB_SUMMARY, STATIC_SUMMARY):
-        assert needle.encode("utf-8") not in blob, f"{needle!r} found in plaintext on disk"
+    for needle in {MARKER, "田中", "王经理", SUMMARY, SUMMARY2, FB_SUMMARY} - {confirmed}:
+        assert needle.encode("utf-8") not in blob, f"{needle!r} found on disk"
 
 
 def assert_clean_logs(output: str, *extra: str) -> None:
@@ -213,12 +194,6 @@ def _textarea(page: str) -> str:
     return m.group(1)
 
 
-def _details(page: str) -> str:
-    m = re.search(r'<details class="written">(.*?)</details>', page, re.S)
-    assert m, "no folded text"
-    return m.group(1)
-
-
 def start(b: Browser, entry: str):  # type: ignore[no-untyped-def]
     b.get("/")
     return b.post("/start", {"entry": entry})
@@ -227,7 +202,7 @@ def start(b: Browser, entry: str):  # type: ignore[no-untyped-def]
 # ---------------------------------------------------------------- flows
 
 
-def test_full_opinion_flow_encrypts_and_issues_ticket(browser_factory, identity, tmp_path, logs):
+def test_full_opinion_flow_saves_the_summary_and_issues_ticket(browser_factory, tmp_path, logs):
     llm = opinion_llm()
     b = browser_factory(llm)
 
@@ -266,25 +241,24 @@ def test_full_opinion_flow_encrypts_and_issues_ticket(browser_factory, identity,
     assert len(b.c.app.state.sessions) == 0  # session wiped at END
 
     files = outbox_files(tmp_path)
-    assert len(files) == 1 and files[0].suffix == ".age"
-    payload = decrypt(files[0], identity)
+    assert len(files) == 1 and files[0].suffix == ".json"
+    assert files[0].stat().st_mode & 0o777 == 0o600
+    payload = saved(files[0])
     assert set(payload) == {
         "schema",
         "ticket",
         "kind",
         "category",
         "summary",
-        "degraded",
         "lang",
         "date",
     }
-    assert payload["schema"] == 2
+    assert payload["schema"] == 3
     assert payload["lang"] == "ja"
     assert payload["ticket"] == ticket
     assert payload["kind"] == "opinion"
     assert payload["category"] == "hours"
     assert payload["summary"] == SUMMARY
-    assert payload["degraded"] is False
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", payload["date"])  # date only, no time
     plaintext = json.dumps(payload, ensure_ascii=False)
     assert MARKER not in plaintext and "田中" not in plaintext
@@ -295,7 +269,7 @@ def test_full_opinion_flow_encrypts_and_issues_ticket(browser_factory, identity,
     conn.close()
     assert len(rows) == 1 and ticket not in repr(rows)
 
-    assert_no_member_text_on_disk(tmp_path)
+    assert_no_member_text_on_disk(tmp_path, confirmed=SUMMARY)
     assert_clean_logs(logs.getvalue(), ticket)
 
     # Status lookup with the issued ticket (typed sloppily) and an unknown one.
@@ -309,7 +283,7 @@ def test_full_opinion_flow_encrypts_and_issues_ticket(browser_factory, identity,
     assert_clean_logs(logs.getvalue(), ticket)
 
 
-def test_revise_with_note_then_confirm(browser_factory, identity, tmp_path):
+def test_revise_with_note_then_confirm(browser_factory, tmp_path):
     llm = opinion_llm()
     b = browser_factory(llm)
     start(b, "opinion")
@@ -326,12 +300,12 @@ def test_revise_with_note_then_confirm(browser_factory, identity, tmp_path):
     assert NOTE not in messages[0]["content"]  # ...never into the system prompt
 
     b.post("/confirm", {"action": "confirm"})
-    payload = decrypt(outbox_files(tmp_path)[0], identity)
+    payload = saved(outbox_files(tmp_path)[0])
     assert payload["summary"] == SUMMARY2
-    assert_no_member_text_on_disk(tmp_path)
+    assert_no_member_text_on_disk(tmp_path, confirmed=SUMMARY2)
 
 
-def test_abandon_wipes_and_saves_nothing(browser_factory, identity, tmp_path, logs):
+def test_abandon_wipes_and_saves_nothing(browser_factory, tmp_path, logs):
     b = browser_factory(opinion_llm())
     start(b, "opinion")
     b.post("/message", {"text": RAW})
@@ -359,47 +333,137 @@ def test_abandon_wipes_and_saves_nothing(browser_factory, identity, tmp_path, lo
     assert_clean_logs(logs.getvalue())
 
 
-@pytest.mark.parametrize("llm", [None, FakeLLM()], ids=["no_llm", "llm_failing"])
-def test_degraded_static_form(browser_factory, identity, tmp_path, logs, llm):
+def assert_given_back(r, text: str) -> None:  # type: ignore[no-untyped-def]
+    """The page says, in both languages, that intake is paused, and returns
+    ``text`` to copy; nothing may be cached."""
+    assert r.status_code == 503 and 'data-view="unavailable"' in r.text
+    assert "受付を一時停止しています" in r.text and "暂停受理" in r.text
+    box = re.search(r'<textarea id="draft"[^>]*readonly[^>]*>(.*?)</textarea>', r.text, re.S)
+    assert box and box.group(1) == text
+    assert 'data-copy-target="draft"' in r.text
+    assert r.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.parametrize("entry", ["opinion", "feedback"])
+def test_model_failure_gives_the_text_back_and_can_be_retried(
+    browser_factory, tmp_path, logs, entry
+):
+    llm = FakeLLM()  # every call fails
+    b = browser_factory(llm)
+    start(b, entry)
+    r = b.post("/message", {"text": RAW})
+    assert_given_back(r, RAW)
+    r = b.get("/")
+    assert 'data-view="describe"' in r.text and RAW not in r.text  # only in that response
+    # Nothing to confirm, and no other way in.
+    assert "その操作は今はできません" in b.post("/confirm", {"action": "confirm"}).text
+    assert b.post("/form", {"summary": RAW, "category": "hours"}).status_code == 404
+    b.get("/")
+    assert_no_member_text_on_disk(tmp_path)
+    assert outbox_files(tmp_path) == []
+
+    llm.script = {  # the model is back
+        "clarify": [{"missing": [], "question": ""}],
+        "categorize": [{"category": "hours"}],
+        "anonymize": [{"summary": SUMMARY}],
+    }
+    assert 'data-view="confirm_summary"' in b.post("/message", {"text": RAW}).text
+    r = b.post("/confirm", {"action": "confirm"})
+    assert ('data-view="ticket_issued"' in r.text) == (entry == "opinion")
+    assert_no_member_text_on_disk(tmp_path, confirmed=SUMMARY)
+    assert_clean_logs(logs.getvalue())
+
+
+def test_failed_answer_gives_the_text_back_and_keeps_the_question(browser_factory):
+    llm = FakeLLM(clarify=[{"missing": ["frequency"], "question": QUESTION}, Fail()])
     b = browser_factory(llm)
     start(b, "opinion")
-    r = b.post("/message", {"text": RAW})
-    assert 'data-view="static_form"' in r.text
-    assert "自動で要約するしくみが使えません" in r.text
+    b.post("/message", {"text": RAW})
+    assert_given_back(b.post("/message", {"text": RAW2}), RAW2)
+    r = b.get("/")
+    assert 'data-view="answer_question"' in r.text and QUESTION in r.text
+    assert RAW in r.text and RAW2 not in r.text
 
-    # What the member wrote is there to look at, folded, not in the summary box.
-    assert RAW in _details(r.text) and RAW not in _textarea(r.text)
 
-    r = b.post("/form", {"summary": STATIC_SUMMARY})  # no category picked
-    assert 'data-view="static_form"' in r.text and "分類を選んでください" in r.text
-    assert STATIC_SUMMARY in _textarea(r.text)  # not lost
-    r = b.post("/form", {"summary": STATIC_SUMMARY + "x" * 1200, "category": "hours"})
-    assert "長すぎます" in r.text and STATIC_SUMMARY in _textarea(r.text)
-    assert re.search(r'value="hours" required checked', r.text)
-
-    r = b.post("/form", {"summary": STATIC_SUMMARY, "category": "hours"})
-    assert 'data-view="confirm_summary"' in r.text and STATIC_SUMMARY in r.text
-
-    for _ in range(4):  # editing one's own text is not limited, and takes no note
-        assert 'name="note"' not in r.text and "要約を書き直す" in r.text
-        r = b.post("/confirm", {"action": "revise"})  # back to the form, prefilled
-        assert 'data-view="static_form"' in r.text and STATIC_SUMMARY in _textarea(r.text)
-        r = b.post("/form", {"summary": STATIC_SUMMARY, "category": "hours"})
-        assert RAW not in r.text  # only on the form page
-
+def test_failed_revision_gives_the_note_back_and_the_summary_can_be_sent(browser_factory, tmp_path):
+    llm = opinion_llm()
+    b = browser_factory(llm)
+    start(b, "opinion")
+    b.post("/message", {"text": RAW})
+    b.post("/message", {"text": RAW2})
+    llm.script = {}
+    r = b.post("/confirm", {"action": "revise", "note": NOTE})
+    assert_given_back(r, NOTE)
+    assert "そのまま送信できます" in r.text and "仍然可以" in r.text
+    r = b.get("/")
+    assert 'data-view="confirm_summary"' in r.text and SUMMARY in r.text and NOTE not in r.text
+    assert "あと 3 回修正できます" in r.text
+    calls = len(llm.calls)
     r = b.post("/confirm", {"action": "confirm"})
-    assert 'data-view="ticket_issued"' in r.text
-    assert RAW not in r.text and RAW not in b.get("/").text  # gone with the session
-    payload = decrypt(outbox_files(tmp_path)[0], identity)
-    assert payload["degraded"] is True
-    assert payload["summary"] == STATIC_SUMMARY and payload["category"] == "hours"
-    assert_no_member_text_on_disk(tmp_path)
-    assert_clean_logs(logs.getvalue(), STATIC_SUMMARY)
+    assert 'data-view="ticket_issued"' in r.text and len(llm.calls) == calls
+    assert saved(outbox_files(tmp_path)[0])["summary"] == SUMMARY
+    assert_no_member_text_on_disk(tmp_path, confirmed=SUMMARY)
 
 
-def test_feedback_flow(browser_factory, identity, tmp_path, logs):
+@pytest.mark.parametrize("lang", ["ja", "zh"])
+def test_without_a_model_only_the_ticket_lookup_is_open(browser_factory, tmp_path, lang):
+    b = browser_factory(None)
+    b.c.cookies.set("pheni_lang", lang)
+    r = b.get("/")
+    assert 'id="intake-paused"' in r.text
+    assert "受付を一時停止しています" in r.text and "暂停受理" in r.text
+    for entry, off in (("opinion", True), ("feedback", True), ("status", False)):
+        button = re.search(rf'<button[^>]*value="{entry}"[^>]*>', r.text)
+        assert button and ("disabled" in button.group(0)) == off
+    for entry in ("opinion", "feedback"):
+        r = b.post("/start", {"entry": entry, "lang": lang})  # forged or from an old page
+        assert r.status_code == 503 and 'data-view="unavailable"' in r.text
+        b.get("/")
+        r = b.post("/message", {"text": RAW})
+        assert 'data-view="confirm_summary"' not in r.text
+        b.get("/")
+        b.post("/confirm", {"action": "confirm"})
+        b.get("/")
+    b.post("/start", {"entry": "status", "lang": lang})
+    r = b.post("/ticket", {"ticket": "ABCD-EFGH-JKMN"})
+    assert r.status_code == 200 and 'data-view="status_result"' in r.text
+    assert outbox_files(tmp_path) == []
+    assert list((tmp_path / "data" / "feedback-issues").iterdir()) == []
+
+
+@pytest.mark.parametrize("at", ["fsync", "replace"])
+def test_full_disk_is_not_shown_as_success(browser_factory, tmp_path, logs, monkeypatch, at):
+    import errno
+    import os
+
+    b = browser_factory(opinion_llm())
+    start(b, "opinion")
+    b.post("/message", {"text": RAW})
+    b.post("/message", {"text": RAW2})
+
+    def full(*_a: Any) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device", str(tmp_path / SUMMARY))
+
+    with monkeypatch.context() as m:
+        m.setattr(os, at, full)
+        r = b.post("/confirm", {"action": "confirm"})
+    assert 'data-view="confirm_summary"' in r.text and "保存に失敗しました" in r.text
+    assert TICKET_RE.search(r.text) is None and "受け付けました" not in r.text
+    assert outbox_files(tmp_path) == []
+    conn = sqlite3.connect(tmp_path / "data" / "tickets.sqlite3")
+    assert conn.execute("SELECT count(*) FROM tickets").fetchone() == (0,)
+    conn.close()
+    out = logs.getvalue()
+    assert_clean_logs(out, str(tmp_path), "outbox")
+    assert "event=task.submit_failed error_code=OSError" in out
+    # Space again: the same summary can be sent.
+    r = b.post("/confirm", {"action": "confirm"})
+    assert ticket_of(r.text) and len(outbox_files(tmp_path)) == 1
+
+
+def test_feedback_flow(browser_factory, tmp_path, logs):
     """Feedback (LLM-anonymised, confirmed) is queued for a public GitHub
-    issue: only {lang, text} on disk, no ticket, no ciphertext."""
+    issue: only {lang, text} on disk, no ticket."""
     llm = FakeLLM(anonymize=[{"summary": FB_SUMMARY}])
     b = browser_factory(llm)
     r = start(b, "feedback")
@@ -409,7 +473,7 @@ def test_feedback_flow(browser_factory, identity, tmp_path, logs):
     assert 'data-view="confirm_summary"' in r.text and FB_SUMMARY in r.text
     # The public notice comes before the submit button.
     assert r.text.index('id="public-notice"') < r.text.index('value="confirm"')
-    assert "暗号化されません" in r.text
+    assert "誰でも読める" in r.text
     assert llm.names() == ["anonymize"]
     r = b.post("/confirm", {"action": "confirm"})
     assert 'data-view="feedback_sent"' in r.text
@@ -424,30 +488,8 @@ def test_feedback_flow(browser_factory, identity, tmp_path, logs):
     assert "event=feedback_issue.queued" in logs.getvalue()
 
 
-def test_degraded_feedback_stays_encrypted(browser_factory, identity, tmp_path):
-    """Member-written feedback (static form, no LLM anonymisation) is not
-    published: it keeps the encrypted path with a ticket."""
-    llm = FakeLLM()  # every call fails -> static form
-    b = browser_factory(llm)
-    start(b, "feedback")
-    r = b.post("/message", {"text": FEEDBACK_RAW})
-    assert 'data-view="static_form"' in r.text
-    r = b.post("/form", {"summary": FB_SUMMARY})
-    assert 'data-view="confirm_summary"' in r.text
-    assert 'id="public-notice"' not in r.text
-    assert "下の要約だけです" in r.text and "要約と分類" not in r.text  # there is no category
-    r = b.post("/confirm", {"action": "confirm"})
-    ticket = ticket_of(r.text)
-    assert "進捗を確認する" in r.text  # what the number is for
-    payload = decrypt(outbox_files(tmp_path)[0], identity)
-    assert payload["kind"] == "feedback" and payload["degraded"] is True
-    assert payload["ticket"] == ticket
-    assert list((tmp_path / "data" / "feedback-issues").glob("*.json")) == []
-    assert_no_member_text_on_disk(tmp_path)
-
-
 @pytest.mark.parametrize("lang", ["ja", "zh"])
-def test_unknown_ticket_can_be_retried_without_repeating_it(browser_factory, identity, lang, logs):
+def test_unknown_ticket_can_be_retried_without_repeating_it(browser_factory, lang, logs):
     b = browser_factory(None)
     b.get("/")
     b.post("/start", {"entry": "status", "lang": lang})
@@ -460,7 +502,7 @@ def test_unknown_ticket_can_be_retried_without_repeating_it(browser_factory, ide
 
 
 @pytest.mark.parametrize("lang", ["ja", "zh"])
-def test_failed_lookup_is_not_shown_as_unknown_number(browser_factory, identity, lang):
+def test_failed_lookup_is_not_shown_as_unknown_number(browser_factory, lang):
     b = browser_factory(None)
 
     async def broken(ticket_id: str) -> str | None:
@@ -475,7 +517,7 @@ def test_failed_lookup_is_not_shown_as_unknown_number(browser_factory, identity,
 
 
 @pytest.mark.parametrize("state", [State.CATEGORIZE, State.ANONYMIZE, State.SUBMIT])
-def test_second_submit_while_processing_shows_processing(browser_factory, identity, state):
+def test_second_submit_while_processing_shows_processing(browser_factory, state):
     b = browser_factory(opinion_llm())
     start(b, "opinion")
     b.post("/message", {"text": RAW})
@@ -490,7 +532,7 @@ def test_second_submit_while_processing_shows_processing(browser_factory, identi
     assert 'data-view="processing"' in b.get("/").text
 
 
-def test_input_errors_are_shown_and_logged_as_codes_only(browser_factory, identity, logs):
+def test_input_errors_are_shown_and_logged_as_codes_only(browser_factory, logs):
     b = browser_factory(opinion_llm())
     start(b, "opinion")
     r = b.post("/message", {"text": "   "})
@@ -504,7 +546,7 @@ def test_input_errors_are_shown_and_logged_as_codes_only(browser_factory, identi
 # ---------------------------------------------------------------- web security
 
 
-def test_post_without_csrf_token_is_rejected(browser_factory, identity):
+def test_post_without_csrf_token_is_rejected(browser_factory):
     b = browser_factory(opinion_llm())
     start(b, "opinion")
     r = b.c.post("/message", data={"text": RAW})
@@ -515,7 +557,7 @@ def test_post_without_csrf_token_is_rejected(browser_factory, identity):
     assert r.status_code == 403
 
 
-def test_cross_site_post_is_rejected(browser_factory, identity):
+def test_cross_site_post_is_rejected(browser_factory):
     b = browser_factory(opinion_llm())
     start(b, "opinion")
     r = b.post("/message", {"text": RAW}, headers={"Sec-Fetch-Site": "cross-site"})
@@ -532,7 +574,7 @@ def test_cross_site_post_is_rejected(browser_factory, identity):
     assert r.status_code == 200 and 'data-view="answer_question"' in r.text
 
 
-def test_csrf_token_is_bound_to_the_session(browser_factory, identity):
+def test_csrf_token_is_bound_to_the_session(browser_factory):
     a = browser_factory(opinion_llm())
     start(a, "opinion")
     token_a = a.csrf
@@ -542,7 +584,7 @@ def test_csrf_token_is_bound_to_the_session(browser_factory, identity):
     assert r.status_code == 403
 
 
-def test_headers_and_no_conversation_in_cookie(browser_factory, identity):
+def test_headers_and_no_conversation_in_cookie(browser_factory):
     b = browser_factory(opinion_llm())
     r = b.get("/")
     assert r.headers["cache-control"] == "no-store"
@@ -558,7 +600,7 @@ def test_headers_and_no_conversation_in_cookie(browser_factory, identity):
     assert 'data-view="answer_question"' in r.text and QUESTION in r.text
 
 
-def test_htmx_request_gets_only_main(browser_factory, identity):
+def test_htmx_request_gets_only_main(browser_factory):
     b = browser_factory(opinion_llm())
     r = b.get("/", headers={"HX-Request": "true"})
     assert r.text.lstrip().startswith('<main id="main"')
@@ -567,15 +609,15 @@ def test_htmx_request_gets_only_main(browser_factory, identity):
     assert "<html" in r.text and "/static/htmx.min.js" in r.text
 
 
-def test_form_too_large_rejected(browser_factory, identity):
+def test_form_too_large_rejected(browser_factory):
     b = browser_factory(opinion_llm())
     start(b, "opinion")
     r = b.post("/message", {"text": "x" * 40_000})
     assert r.status_code == 413
 
 
-def test_text_sent_after_expiry_without_access_layer(browser_factory, identity, tmp_path, logs):
-    b = browser_factory(None)
+def test_text_sent_after_expiry_without_access_layer(browser_factory, tmp_path, logs):
+    b = browser_factory(opinion_llm())
     start(b, "opinion")
     b.c.app.state.sessions.wipe_all()
     r = b.post("/message", {"text": RAW})
@@ -586,7 +628,7 @@ def test_text_sent_after_expiry_without_access_layer(browser_factory, identity, 
     assert_clean_logs(logs.getvalue())
 
 
-def test_expired_session_shows_notice_and_clears_cookie(browser_factory, identity):
+def test_expired_session_shows_notice_and_clears_cookie(browser_factory):
     b = browser_factory(opinion_llm())
     start(b, "opinion")
     b.c.app.state.sessions.wipe_all()
@@ -595,7 +637,7 @@ def test_expired_session_shows_notice_and_clears_cookie(browser_factory, identit
     assert "pheni_sid" in r.headers.get("set-cookie", "")
 
 
-def test_no_identity_fields_in_any_page(browser_factory, identity):
+def test_no_identity_fields_in_any_page(browser_factory):
     b = browser_factory(opinion_llm())
     start(b, "opinion")
     b.post("/message", {"text": RAW})
@@ -607,8 +649,7 @@ def test_no_identity_fields_in_any_page(browser_factory, identity):
         assert 'type="email"' not in page and 'type="password"' not in page
 
 
-def test_dev_fake_storage_shows_banner_and_writes_nothing(browser_factory, tmp_path, monkeypatch):
-    monkeypatch.delenv("PHENI_AGE_RECIPIENTS", raising=False)
+def test_dev_fake_storage_shows_banner_and_writes_nothing(browser_factory, tmp_path):
     b = browser_factory(opinion_llm(), PHENI_DEV_FAKE_STORAGE="1")
     r = b.get("/")
     assert 'class="dev-banner"' in r.text
@@ -623,16 +664,15 @@ def test_dev_fake_storage_shows_banner_and_writes_nothing(browser_factory, tmp_p
     assert "受付済み" in r.text
 
 
-def test_app_fails_fast_without_recipients(tmp_path, monkeypatch):
+def test_app_starts_with_the_old_key_setting_and_fails_without_a_data_dir(tmp_path, monkeypatch):
     from app.storage import StorageConfigError
 
-    monkeypatch.delenv("PHENI_AGE_RECIPIENTS", raising=False)
+    monkeypatch.setenv("PHENI_AGE_RECIPIENTS", "age1leftoverfromanolderversion")
+    make_app(tmp_path, None)
+    assert (tmp_path / "data" / "outbox").is_dir()
+    (tmp_path / "file").write_text("")
     with pytest.raises(StorageConfigError):
-        make_app(tmp_path, None)
-    monkeypatch.setenv("PHENI_AGE_RECIPIENTS", "age1notarealkey")
-    with pytest.raises(StorageConfigError):
-        make_app(tmp_path, None)
-    assert not (tmp_path / "data").exists()
+        make_app(tmp_path, None, PHENI_DATA_DIR=str(tmp_path / "file"))
 
 
 # ---------------------------------------------------------------- languages
@@ -664,7 +704,7 @@ def page_lang(html: str) -> str:
     return m.group(1)
 
 
-def test_full_opinion_flow_in_chinese(browser_factory, identity, tmp_path, logs):
+def test_full_opinion_flow_in_chinese(browser_factory, tmp_path, logs):
     from app.task.prompts import PromptLoader
 
     llm = zh_llm()
@@ -706,8 +746,8 @@ def test_full_opinion_flow_in_chinese(browser_factory, identity, tmp_path, logs)
     assert 'data-view="ticket_issued"' in r.text
     assert "请自行保存此编号，系统无法找回或重新发放" in r.text
     ticket = ticket_of(r.text)
-    payload = decrypt(outbox_files(tmp_path)[0], identity)
-    assert payload["schema"] == 2 and payload["lang"] == "zh"
+    payload = saved(outbox_files(tmp_path)[0])
+    assert payload["schema"] == 3 and payload["lang"] == "zh"
     assert payload["summary"] == ZH_SUMMARY2 and payload["category"] == "hours"
     assert payload["ticket"] == ticket
     assert "rawmark" not in json.dumps(payload, ensure_ascii=False)
@@ -721,29 +761,22 @@ def test_full_opinion_flow_in_chinese(browser_factory, identity, tmp_path, logs)
     r = b.post("/ticket", {"ticket": ticket})
     assert "已受理" in r.text
 
-    blob = all_disk_bytes(tmp_path)
-    for needle in ("rawmark", "王经理", ZH_SUMMARY, ZH_SUMMARY2):
-        assert needle.encode("utf-8") not in blob
+    assert_no_member_text_on_disk(tmp_path)
+    assert ZH_SUMMARY.encode() not in all_disk_bytes(tmp_path)  # replaced before confirming
     assert_clean_logs(logs.getvalue(), ticket, ZH_SUMMARY, ZH_SUMMARY2, ZH_QUESTION, "王经理")
 
 
-def test_degraded_static_form_in_chinese(browser_factory, identity, tmp_path):
-    b = browser_factory(None)
+def test_model_failure_in_a_chinese_session(browser_factory, tmp_path):
+    b = browser_factory(FakeLLM())
     b.get("/", headers=ZH_HEADERS)
     b.post("/start", {"entry": "opinion", "lang": "zh"})
     r = b.post("/message", {"text": ZH_RAW})
-    assert 'data-view="static_form"' in r.text and "自动生成摘要的功能目前无法使用" in r.text
-    assert f"最多 {MAX_SUMMARY_CHARS} 字" in r.text
-    r = b.post("/form", {"summary": "职场加班很多。"})
-    assert "请选择分类" in r.text  # error text in the session language
-    r = b.post("/form", {"summary": "职场加班很多。", "category": "people"})
-    assert "人际关系" in r.text
-    b.post("/confirm", {"action": "confirm"})
-    payload = decrypt(outbox_files(tmp_path)[0], identity)
-    assert payload["lang"] == "zh" and payload["degraded"] is True
+    assert_given_back(r, ZH_RAW)
+    assert page_lang(r.text) == "zh-Hans"
+    assert outbox_files(tmp_path) == []
 
 
-def test_language_switch_sets_only_a_language_cookie(browser_factory, identity, logs):
+def test_language_switch_sets_only_a_language_cookie(browser_factory, logs):
     b = browser_factory(zh_llm())
     r = b.get("/")  # no Accept-Language: Japanese
     assert page_lang(r.text) == "ja" and "ご用件を選んでください" in r.text
@@ -790,7 +823,7 @@ def test_language_switch_sets_only_a_language_cookie(browser_factory, identity, 
     assert_clean_logs(logs.getvalue())
 
 
-def test_language_switch_needs_csrf_and_same_origin(browser_factory, identity):
+def test_language_switch_needs_csrf_and_same_origin(browser_factory):
     b = browser_factory(zh_llm())
     b.get("/")
     r = b.c.post("/lang", data={"lang": "zh"}, follow_redirects=False)
@@ -801,7 +834,7 @@ def test_language_switch_needs_csrf_and_same_origin(browser_factory, identity):
     assert r.status_code == 403 and "pheni_lang" not in r.headers.get("set-cookie", "")
 
 
-def test_tampered_language_cookie_is_ignored(browser_factory, identity):
+def test_tampered_language_cookie_is_ignored(browser_factory):
     b = browser_factory(zh_llm())
     b.c.cookies.set("pheni_lang", "../../etc")
     r = b.get("/")
@@ -810,7 +843,7 @@ def test_tampered_language_cookie_is_ignored(browser_factory, identity):
     assert page_lang(b.get("/").text) == "zh-Hans"
 
 
-def test_live_session_keeps_its_language(browser_factory, identity):
+def test_live_session_keeps_its_language(browser_factory):
     b = browser_factory(zh_llm())
     b.get("/", headers=ZH_HEADERS)
     b.post("/start", {"entry": "opinion", "lang": "zh"})
@@ -825,7 +858,7 @@ def test_live_session_keeps_its_language(browser_factory, identity):
     assert "请输入内容" in r.text
 
 
-def test_expired_session_notice_in_page_language(browser_factory, identity):
+def test_expired_session_notice_in_page_language(browser_factory):
     b = browser_factory(zh_llm())
     b.get("/", headers=ZH_HEADERS)
     b.post("/start", {"entry": "opinion", "lang": "zh"})
@@ -834,7 +867,7 @@ def test_expired_session_notice_in_page_language(browser_factory, identity):
     assert "对话已过期" in r.text and page_lang(r.text) == "zh-Hans"
 
 
-def test_default_language_from_settings(browser_factory, identity):
+def test_default_language_from_settings(browser_factory):
     b = browser_factory(zh_llm(), PHENI_LANG="zh")
     assert page_lang(b.get("/").text) == "zh-Hans"  # no Accept-Language
     assert page_lang(b.get("/", headers={"Accept-Language": "ja"}).text) == "ja"

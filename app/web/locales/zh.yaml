@@ -23,18 +23,21 @@ guide:
     - 随时可以放弃。放弃后，到目前为止的内容会立即被清除。
   data_heading: 数据如何处理
   data:
+    - 自动生成摘要和匿名化的功能无法使用时，会暂停受理新的内容，只能用受理编号查询进度。
     - 无需姓名、登录或账号，也不会记录。
     - 访问码是全员共用的，不与你个人关联。服务器只保存访问码的哈希，不保存访问码本身。
     - 不保存对话本身。对话只存在于服务器内存中，结束或超时后即被清除。
-    - 只保存你本人确认过的摘要。人名、部门名称、日期等会在保存前去除，意见会加密为只有代表才能读取的形式。
-    - 例外：「对本系统的反馈」的摘要不加密，会作为任何人都能看到的 issue 发布在本系统的公开仓库（GitHub）中，维护者和 AI 也会阅读。发布的只有摘要和它的语言，不含受理编号、日期时间、IP 地址等。
+    - 只保存你本人确认过的匿名化摘要，不含原始对话、姓名、邮箱和 IP 地址。意见的摘要会附上分类、语言、受理编号和日期（没有时刻）。
+    - 意见的摘要不加密，以限制访问的文件暂存在服务器上，在提交次日的凌晨 4 点左右（日本时间）移到代表的个人云盘。如果没能移走，会留在服务器上，直到移走为止。
+    - 服务器没有整盘加密，能登录服务器的管理员可以读到已确认的摘要。原始对话和身份信息从不写入磁盘。
+    - 「对本系统的反馈」的摘要不放到代表的云盘，而是作为任何人都能看到的 issue 发布在本系统的公开仓库（GitHub）中，维护者和 AI 也会阅读。发布的只有摘要和它的语言，不含受理编号、日期时间、IP 地址等。
     - IP 地址只在内存中使用，用每天更换的值做哈希。不写入磁盘，也不写入日志。
     - 本聊天不使用外部 AI，只使用所配置的本地模型。只有在把反馈发布到 GitHub 时才会连接外部。
   more: 详细说明：
   more_link: 使用指南（GitHub）
   close: 我知道了
 
-dev_banner: 开发模式：提交的内容只存放在内存中的临时存储里，不会加密保存，重启后即消失。
+dev_banner: 开发模式：提交的内容只存放在内存中的临时存储里，不会保存，重启后即消失。
 
 access:
   heading: 请输入访问码
@@ -69,36 +72,22 @@ chat:
   answer_label: 回答
   skip_hint: 如果不想回答，也可以写「不知道」或「不想回答」。
 
-static_form:
-  heading: 请自己写一份摘要
-  degraded_notice: 自动生成摘要的功能目前无法使用。麻烦你自己简短地整理想要转达给代表的内容，并去掉人名、部门名称、日期等能识别出个人或具体事件的信息。
-  summary_label: 摘要
-  summary_hint: 最多 {max} 字。
-  category_legend: 分类
-  next: 前往确认页面
-  written_heading: 查看你之前写过的内容（仅供参考）
-  written_hint: 仅供参考，提交的只有上面的摘要。如果要照抄，请去掉人名、部门名称、日期等能识别出个人或具体事件的信息。对话结束后，这些内容会被清除。
-
 confirm:
   heading: 确定按这个内容提交吗？
   intro: 代表只会收到下面的摘要和分类。原始对话不会被保存。
-  intro_feedback: 代表只会收到下面的摘要。原始对话不会被保存。
   intro_public_feedback: 公开的只有下面的摘要和它的语言。原始对话不会被保存。
   public_heading: 提交前请阅读
   public_notice:
-    - 这条反馈不会加密。
     - 下面的摘要会作为任何人都能看到的 issue，发布在本系统的公开仓库（GitHub）中。
     - 维护者和 AI（例如用于改进系统的编程 AI）都会阅读。
     - 请不要包含能识别你本人或其他人的信息（姓名、部门、日期、具体事件等）。如果有，请用「修改」改掉，或者不提交直接放弃。
   confirm_public: 我了解会被公开，提交
   summary_label: 摘要
   category_label: 分类
-  degraded_note: 这份摘要是你自己写的，代表会先确认后再处理。
   confirm: 按此内容提交
   revise_legend: 要求修改
   revise_label: 希望修改哪里？（选填）
   revise: 修改
-  rewrite: 重新编辑摘要
   revisions_left: 还可以修改 {n} 次。
   no_revisions_left: 已不能再修改。请选择提交或放弃。
   variant_legend: 请选择怀孕、生育相关的内容要怎样写
@@ -117,7 +106,6 @@ feedback_sent:
 
 ticket:
   heading_opinion: 已受理
-  heading_feedback: 已收到你的反馈
   label: 受理编号
   save_notice: 请自行保存此编号，系统无法找回或重新发放
   how_to_use: 之后可以在首页的「查询进度」中，用此编号查看处理情况。
@@ -157,7 +145,6 @@ errors:
   TASK_INVALID_EVENT: 现在无法进行这个操作。请按照页面上的提示操作。
   TASK_EMPTY_INPUT: 请输入内容。
   TASK_INPUT_TOO_LONG: 内容太长了，请简短一些。
-  TASK_INVALID_CATEGORY: 请选择分类。
   TASK_REVISION_LIMIT: 已不能再修改。
   TASK_SUBMIT_FAILED: 保存失败。请稍等片刻，再按一次「提交」。
   TASK_TICKET_NOT_FOUND: 没有找到这个编号。请检查是否输入有误，然后重新输入。
@@ -178,6 +165,7 @@ errors:
   GUARD_BUSY: 现在有点忙，请稍后再试。
   GUARD_MAINTENANCE: 系统正在维护中。
   GUARD_READ_ONLY: 目前只能查询受理编号的进度，意见受理暂停中。
+  GUARD_LLM_UNAVAILABLE: 目前暂停受理新的内容，仍然可以用受理编号查询进度。
   GUARD_PAUSED: 目前暂停受理新的请求，请稍后再来。
   GUARD_RATE_IP: 今天的受理次数已达上限，请明天再来。
   GUARD_ACCESS_DENIED: 访问码不正确。请再确认一下收到的访问码。
@@ -203,6 +191,18 @@ busy:
   copy_button: 复制内容
   retry: 返回
 
+# No model, no anonymisation, so no intake (choose_entry, describe and the
+# "unavailable" page; shown in every language at once). limit_*: this
+# conversation has used up its budget, the service itself is fine.
+paused:
+  heading: 目前暂停受理意见和反馈
+  body: 自动整理和匿名化内容的功能现在无法使用，给你带来不便，非常抱歉。恢复后会自动重新开始受理，请过一段时间再试。用受理编号查询进度不受影响。
+  not_sent: 你刚才输入的内容没有被受理，也没有保存。
+  can_submit: 修改没有生效。上一页显示的摘要仍然可以直接提交。
+  limit_heading: 本次对话已达到可往来的上限
+  limit_body: 你刚才输入的内容没有被受理，也没有保存。本次对话已结束，内容已从服务器内存中清除。麻烦你从头再来一次。
+  back: 返回上一页
+
 daily_limit:
   heading: 今天的受理次数已达上限
   body: 从同一网络今天能开始的受理次数已达上限，请明天再来。用受理编号查询进度仍然可以使用。如果很多人从同一个公司网络访问，也可能出现这种情况，届时请告诉代表。
@@ -218,12 +218,12 @@ service_status:
   states:
     ok: 正常运行
     busy: 现在有点忙
-    degraded: 部分功能受限运行中
+    degraded: 暂停受理新的内容
     maintenance: 维护中
   explain:
     ok: 可以反映意见，也可以查询进度。
     busy: 请稍后再试。
-    degraded: 自动整理暂时不可用，目前请你自己写摘要后提交。
+    degraded: 自动整理和匿名化的功能暂时不可用，因此暂停受理意见和反馈。仍然可以查询进度。
     maintenance: 除查询进度外，其他功能可能暂停。
 
 footer:

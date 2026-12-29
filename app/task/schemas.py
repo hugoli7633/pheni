@@ -1,6 +1,6 @@
 """Output schemas of the LLM sub-tasks. The LLM fills these and nothing else;
 it never chooses a state. Anything that does not validate counts as an LLM
-failure (retried by the client, then degraded)."""
+failure (retried by the client, then given up)."""
 
 from __future__ import annotations
 

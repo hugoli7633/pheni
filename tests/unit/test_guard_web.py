@@ -1,9 +1,10 @@
-"""The Guard wired into the web app: busy page, breaker -> static form, budget,
+"""The Guard wired into the web app: busy page, breaker -> intake paused, budget,
 off-topic session end, global switches, /status."""
 
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any
@@ -55,6 +56,7 @@ def make(tmp_path) -> Iterator[Any]:
         llm: Any,
         *,
         clock: Clock | None = None,
+        sweep_s: str | None = None,
         **limit_sections: Any,
     ) -> tuple[Browser, GuardChain, Clock]:
         clock = clock or Clock()
@@ -73,6 +75,8 @@ def make(tmp_path) -> Iterator[Any]:
                 "PHENI_DEV_FAKE_STORAGE": "1",
             }
         )
+        if sweep_s is not None:
+            settings = replace(settings, session_sweep_interval_s=float(sweep_s))
         app = create_app(settings, llm=llm, guard=guard)
         client = TestClient(app, base_url="https://testserver")
         client.__enter__()
@@ -156,10 +160,7 @@ def test_read_only_keeps_what_the_member_typed(make, tmp_path):
     assert r.status_code == 503 and view_of(r.text) == "describe" and RAW in r.text
     set_control(tmp_path, json.dumps({"read_only": False}))
     r = b.post("/message", {"text": RAW})
-    assert view_of(r.text) == "static_form"
-    set_control(tmp_path, json.dumps({"read_only": True}))
-    r = b.post("/form", {"summary": SUMMARY, "category": "hours"})
-    assert r.status_code == 503 and view_of(r.text) == "static_form" and SUMMARY in r.text
+    assert view_of(r.text) == "unavailable" and RAW in r.text
 
 
 def test_session_rate_limit(make):
@@ -239,34 +240,86 @@ def test_queue_wait_timeout_shows_busy(make):
 # ---------------------------------------------------------------- breaker
 
 
-def test_breaker_open_degrades_new_sessions_to_static_form(make, logs):  # noqa: F811
-    llm = FakeLLM(clarify=[Fail()])
-    b, guard, clock = make(llm)
+def trip(b: Browser, guard: GuardChain) -> None:
     for _ in range(3):
         start(b)
         r = b.post("/message", {"text": RAW})
-        assert view_of(r.text) == "static_form"
-    assert guard.breaker.is_open and len(llm.calls) == 3
-    start(b)
-    r = b.post("/message", {"text": RAW})
-    assert view_of(r.text) == "static_form"
+        assert view_of(r.text) == "unavailable" and RAW in r.text
+    assert guard.breaker.is_open
+
+
+def test_breaker_open_pauses_the_intake_and_nothing_else(make, logs):  # noqa: F811
+    llm = FakeLLM(clarify=[Fail()])
+    b, guard, clock = make(llm)
+    start(b)  # under way when the model fails
+    running, token = b.c.cookies["pheni_sid"], b.csrf
+    trip(b, guard)
+    assert len(llm.calls) == 3
+    b.c.cookies.clear()
+    r = b.get("/")
+    assert 'id="intake-paused"' in r.text
+    for entry in ("opinion", "feedback"):
+        r = start(b, entry)
+        assert r.status_code == 503 and view_of(r.text) == "unavailable"
+        assert "一時停止しています" in r.text and "暂停受理" in r.text
+        assert r.headers["x-pheni-page"] == "1"  # app.js shows this 503
+    r = start(b, "status")
+    assert r.status_code == 200 and view_of(r.text) == "ask_ticket"
+    r = b.post("/ticket", {"ticket": "ABCD-EFGH-JKMN"})
+    assert r.status_code == 200 and view_of(r.text) == "status_result"
+    # The conversation under way: refused at once, the text goes back.
+    b.c.cookies.clear()
+    b.c.cookies.set("pheni_sid", running)
+    r = b.post("/message", {"text": RAW2, "csrf": token or ""})
+    assert r.status_code == 503 and view_of(r.text) == "unavailable" and RAW2 in r.text
+    assert r.headers["cache-control"] == "no-store"
     assert len(llm.calls) == 3  # not called while open
-    r = b.c.get("/status")
-    assert 'data-status="degraded"' in r.text
-    # Static form still works end to end.
-    r = b.post("/form", {"summary": SUMMARY, "category": "hours"})
-    assert view_of(r.text) == "confirm_summary"
-    r = b.post("/confirm", {"action": "confirm"})
-    assert view_of(r.text) == "ticket_issued"
+    assert 'data-status="degraded"' in b.c.get("/status").text
     assert "error_code=LLM_CIRCUIT_OPEN" in logs.getvalue()
-    # Half-open after the cool-down: the next call probes and closes it.
-    llm.script["clarify"] = [{"missing": [], "question": ""}]
-    llm.script["categorize"] = [{"category": "hours"}]
-    llm.script["anonymize"] = [{"summary": SUMMARY}]
-    clock.t += guard.limits.circuit_breaker.cooldown_seconds
+    assert_clean_logs(logs.getvalue())
+
+
+def test_confirmed_summary_can_be_submitted_while_the_breaker_is_open(make):
+    llm = opinion_llm()
+    b, guard, _ = make(llm)
     start(b)
-    r = b.post("/message", {"text": RAW})
+    b.post("/message", {"text": RAW})
+    r = b.post("/message", {"text": RAW2})
     assert view_of(r.text) == "confirm_summary"
+    for _ in range(3):
+        guard.breaker.record_failure(1.0)
+    calls = len(llm.calls)
+    r = b.post("/confirm", {"action": "revise", "note": "短く"})
+    assert view_of(r.text) == "unavailable" and "短く" in r.text
+    r = b.post("/confirm", {"action": "confirm"})
+    assert view_of(r.text) == "ticket_issued" and len(llm.calls) == calls
+
+
+@pytest.mark.parametrize("with_health", [True, False])
+def test_intake_reopens_by_itself_without_any_request(make, logs, with_health):  # noqa: F811
+    llm = FakeLLM(clarify=[Fail()])
+    probes = []
+    if with_health:
+
+        async def health() -> bool:
+            probes.append(1)
+            return True
+
+        llm.health = health  # type: ignore[attr-defined]
+    b, guard, clock = make(llm, sweep_s="0.02")
+    trip(b, guard)
+    time.sleep(0.1)
+    assert guard.llm_paused() and probes == []  # cooling down
+    clock.t += guard.limits.circuit_breaker.cooldown_seconds
+    deadline = time.monotonic() + 5
+    while guard.llm_paused() and time.monotonic() < deadline:
+        time.sleep(0.02)  # nobody uses the service
+    assert not guard.llm_paused() and len(probes) == (1 if with_health else 0)
+    b.c.cookies.clear()
+    assert 'id="intake-paused"' not in b.get("/").text
+    llm.script = opinion_llm().script
+    start(b)
+    assert view_of(b.post("/message", {"text": RAW}).text) == "answer_question"
     assert not guard.breaker.is_open
     assert_clean_logs(logs.getvalue())
 
@@ -274,7 +327,15 @@ def test_breaker_open_degrades_new_sessions_to_static_form(make, logs):  # noqa:
 # ---------------------------------------------------------------- budget
 
 
-def test_turn_budget_exhausted_moves_to_static_form(make):
+def assert_session_limit(r, text: str) -> None:  # type: ignore[no-untyped-def]
+    """Not an outage: this conversation is used up, and is over."""
+    assert r.status_code == 200 and view_of(r.text) == "unavailable"
+    assert "この会話でやり取りできる上限に達しました" in r.text
+    assert "一時停止" not in r.text and "暂停" not in r.text
+    assert text in r.text
+
+
+def test_turn_budget_exhausted_ends_the_session(make):
     llm = FakeLLM(
         clarify=[{"missing": ["frequency"], "question": QUESTION}],
     )
@@ -285,11 +346,13 @@ def test_turn_budget_exhausted_moves_to_static_form(make):
     assert view_of(r.text) == "answer_question"
     calls = len(llm.calls)
     r = b.post("/message", {"text": RAW2})
-    assert view_of(r.text) == "static_form"
-    assert len(llm.calls) == calls
+    assert_session_limit(r, RAW2)
+    assert RAW not in r.text and len(llm.calls) == calls
+    assert len(b.c.app.state.sessions) == 0  # type: ignore[attr-defined]
+    assert view_of(b.get("/").text) == "choose_entry"
 
 
-def test_token_budget_exhausted_keeps_confirmed_summary(make):
+def test_token_budget_exhausted_ends_the_session(make):
     llm = FakeLLM(
         clarify=[{"missing": [], "question": ""}],
         categorize=[{"category": "hours"}],
@@ -298,13 +361,13 @@ def test_token_budget_exhausted_keeps_confirmed_summary(make):
     b, guard, _ = make(llm, session_budget=BudgetLimits(max_tokens=10))
     start(b)
     # The first message's calls run (budget is checked before each call and
-    # the estimate is added after): clarify spends it, the rest degrade.
+    # the estimate is added after): clarify spends it, the rest are refused.
     r = b.post("/message", {"text": RAW})
-    assert view_of(r.text) == "static_form"
+    assert_session_limit(r, RAW)
     assert [n for n, _ in llm.calls] == ["clarify"]
 
 
-def test_duration_budget_degrades_revise_but_keeps_summary(make):
+def test_duration_budget_refuses_a_revision_but_keeps_the_summary(make):
     llm = opinion_llm()
     clock = Clock()
     b, _, _ = make(llm, clock=clock, session_budget=BudgetLimits(max_minutes=30))
@@ -315,10 +378,11 @@ def test_duration_budget_degrades_revise_but_keeps_summary(make):
     calls = len(llm.calls)
     clock.t += 31 * 60
     r = b.post("/confirm", {"action": "revise", "note": "短く"})
-    assert view_of(r.text) == "static_form"
-    assert SUMMARY in r.text  # prefilled: nothing the member had is lost
+    assert view_of(r.text) == "unavailable" and "短く" in r.text
+    assert "そのまま送信できます" in r.text
     assert len(llm.calls) == calls
-    r = b.post("/form", {"summary": SUMMARY, "category": "hours"})
+    r = b.get("/")
+    assert view_of(r.text) == "confirm_summary" and SUMMARY in r.text
     r = b.post("/confirm", {"action": "confirm"})
     assert view_of(r.text) == "ticket_issued"
 

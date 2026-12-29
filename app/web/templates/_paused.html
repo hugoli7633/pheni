@@ -1,0 +1,10 @@
+{# The model cannot be used, so nothing can be anonymised: no new opinions or
+   feedback for now. In every language at once, like the busy page. #}
+<section class="notice" id="intake-paused" role="status">
+  {% for lt in all_t %}
+  <div lang="{{ lt.html_lang }}">
+    <p><strong>{{ lt.paused.heading }}</strong></p>
+    <p>{{ lt.paused.body }}</p>
+  </div>
+  {% endfor %}
+</section>

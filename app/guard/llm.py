@@ -9,8 +9,8 @@ client and, for every call:
 3. otherwise calls the client and records success / failure, latency and
    tokens.
 
-A refusal is an ordinary degraded :class:`LLMResult`, so the engine falls
-back to the static form exactly as when there is no LLM. Never raises more
+A refusal is an ordinary :class:`LLMResult` without a value, so the engine
+treats it like any failed call: nothing is accepted without the model. Never raises more
 than the inner client does.
 """
 

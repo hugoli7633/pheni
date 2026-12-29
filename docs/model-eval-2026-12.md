@@ -202,7 +202,8 @@ before launch** (section 7) to replace the estimate with a measurement.
   diagnosis, a care service, trainee status, a department, an exact time).
 - Weakest point: in 3 of 24 off-topic calls it returned "everything missing"
   with an empty question, which `ClarifyOutput` rejects, so after the retries
-  the session would fall back to the static form. In production the rule
+  the session would fall back to the static form (removed in 0.1.14: the
+  member now gets the text back instead). In production the rule
   detector catches that case first (it is the "write a poem" request), and
   falling back is the designed safe outcome, but see 6.2.
 

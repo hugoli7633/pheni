@@ -1,87 +1,121 @@
-"""Tests for app.storage.queue (encrypted outbox + uploader)."""
+"""app.storage.files and app.storage.queue: the plaintext outbox."""
 
 from __future__ import annotations
 
+import errno
+import json
+import logging
+import os
+import stat
+import uuid
 from datetime import date, datetime
 from pathlib import Path
 
 import pytest
 
 from app.jst import JST
-from app.storage.queue import AGE_MAGIC, EncryptedOutbox, Uploader
+from app.storage.feedback_issues import FeedbackIssueQueue
+from app.storage.queue import ITEM_FIELDS, Outbox
 
-FAKE_CIPHERTEXT = AGE_MAGIC + b"\n-> X25519 fake\ncontents\n"
 DAY = date(2026, 12, 13)
+ITEM = {
+    "schema": 3,
+    "ticket": "ABCD-EFGH-JKMN",
+    "kind": "opinion",
+    "category": "hours",
+    "summary": "残業が多い。summary-marker-31",
+    "lang": "ja",
+    "date": "2026-12-13",
+}
+DATA = json.dumps(ITEM, ensure_ascii=False).encode()
+
+
+def mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
 
 
 @pytest.fixture
-def outbox(tmp_path: Path) -> EncryptedOutbox:
-    return EncryptedOutbox(tmp_path / "outbox")
+def outbox(tmp_path: Path) -> Outbox:
+    return Outbox(tmp_path / "outbox")
 
 
-def test_put_writes_uuid_named_age_file(outbox: EncryptedOutbox) -> None:
-    path = outbox.put(FAKE_CIPHERTEXT, day=DAY)
-    assert path.parent == outbox.dir
-    assert path.name.endswith(".age")
-    assert len(path.stem) == 32  # uuid4 hex
-    assert path.read_bytes() == FAKE_CIPHERTEXT
-    assert outbox.pending() == [path]
+def test_put_writes_a_private_uuid_named_json_file(outbox: Outbox) -> None:
+    old = os.umask(0)  # the modes must not depend on it
+    try:
+        path = outbox.put(DATA, day=DAY)
+    finally:
+        os.umask(old)
+    assert list(outbox.dir.iterdir()) == [path]
+    assert path.suffix == ".json" and uuid.UUID(path.stem).version == 4
+    assert path.read_bytes() == DATA
+    assert mode(path) == 0o600 and mode(outbox.dir) == 0o700
 
 
-def test_file_time_is_midnight_jst_of_the_opinions_date(outbox: EncryptedOutbox) -> None:
+def test_the_file_is_never_open_to_others_nor_seen_half_written(outbox, monkeypatch) -> None:
+    seen = []
+    real = os.replace
+
+    def replace(src, dst):
+        assert Path(src).suffix == ".tmp" and Path(src).parent == outbox.dir
+        assert not Path(dst).exists()
+        seen.append((mode(Path(src)), Path(src).read_bytes(), Path(src).stat().st_mtime))
+        real(src, dst)
+
+    def no_chmod(*_a, **_k):
+        raise AssertionError("the file must be created 0600")
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "chmod", no_chmod)
+    outbox.put(DATA, day=DAY)
+    assert seen == [(0o600, DATA, datetime(2026, 12, 13, tzinfo=JST).timestamp())]
+
+
+def test_file_time_is_midnight_jst_of_the_opinions_date(outbox: Outbox) -> None:
     for day in (DAY, date(2027, 1, 1)):
-        stat = outbox.put(FAKE_CIPHERTEXT, day=day).stat()
-        expected = datetime(day.year, day.month, day.day, tzinfo=JST).timestamp()
-        assert stat.st_mtime == expected
-        assert stat.st_mtime_ns % 10**9 == 0
+        stat_ = outbox.put(DATA, day=day).stat()
+        assert stat_.st_mtime == datetime(day.year, day.month, day.day, tzinfo=JST).timestamp()
+        assert stat_.st_mtime_ns % 10**9 == 0
 
 
-def test_put_refuses_plaintext(outbox: EncryptedOutbox) -> None:
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"raw text",
+        b"[]",
+        json.dumps(ITEM | {"degraded": False}).encode(),
+        json.dumps(ITEM | {"session": "x"}).encode(),
+        json.dumps({k: v for k, v in ITEM.items() if k != "date"}).encode(),
+        json.dumps(ITEM | {"kind": "feedback"}).encode(),
+    ],
+)
+def test_put_refuses_anything_but_an_opinion(outbox: Outbox, data: bytes) -> None:
     with pytest.raises(ValueError):
-        outbox.put(b"plain text, not age ciphertext", day=DAY)
-    assert outbox.pending() == []
-    assert list(outbox.dir.iterdir()) == []  # no leftover temp files
+        outbox.put(data, day=DAY)
+    assert list(outbox.dir.iterdir()) == []
+    assert set(ITEM) == ITEM_FIELDS
 
 
-def test_pending_sorted_and_mark_uploaded_deletes(outbox: EncryptedOutbox) -> None:
-    first = outbox.put(FAKE_CIPHERTEXT, day=DAY)
-    second = outbox.put(FAKE_CIPHERTEXT, day=DAY)
-    assert outbox.pending() == sorted([first, second])
+@pytest.mark.parametrize("failing", ["fsync", "utime", "replace"])
+def test_a_failed_write_leaves_nothing_behind(outbox: Outbox, monkeypatch, failing) -> None:
+    def full(*_a, **_k):
+        raise OSError(errno.ENOSPC, "No space left on device")
 
-    outbox.mark_uploaded(first)
-    assert outbox.pending() == [second]
-    assert not first.exists()
-
-    # Marking an already-deleted file is a no-op.
-    outbox.mark_uploaded(first)
+    monkeypatch.setattr(os, failing, full)
+    with pytest.raises(OSError):
+        outbox.put(DATA, day=DAY)
+    assert list(outbox.dir.iterdir()) == []
 
 
-def test_uploader_uploads_all(outbox: EncryptedOutbox) -> None:
-    outbox.put(FAKE_CIPHERTEXT, day=DAY)
-    outbox.put(FAKE_CIPHERTEXT, day=DAY)
-    seen: list[Path] = []
-
-    def upload_fn(path: Path) -> None:
-        seen.append(path)
-
-    assert Uploader().run_once(outbox, upload_fn) == 2
-    assert len(seen) == 2
-    assert outbox.pending() == []
-
-
-def test_failed_upload_keeps_file_and_continues(outbox: EncryptedOutbox) -> None:
-    keep = outbox.put(FAKE_CIPHERTEXT, day=DAY)
-    drop = outbox.put(FAKE_CIPHERTEXT, day=DAY)
-
-    def upload_fn(path: Path) -> None:
-        if path == keep:
-            raise RuntimeError("rclone exploded")
-
-    assert Uploader().run_once(outbox, upload_fn) == 1
-    assert outbox.pending() == [keep]
-    assert keep.read_bytes() == FAKE_CIPHERTEXT
-    assert not drop.exists()
-
-    # A later run succeeds and drains the queue.
-    assert Uploader().run_once(outbox, lambda _p: None) == 1
-    assert outbox.pending() == []
+@pytest.mark.parametrize("make", [Outbox, FeedbackIssueQueue])
+def test_leftovers_of_a_crash_are_deleted_at_start(tmp_path: Path, caplog, make) -> None:
+    folder = tmp_path / "queue"
+    folder.mkdir(mode=0o755)
+    done = folder / f"{uuid.uuid4()}.json"
+    done.write_bytes(DATA)
+    (folder / "tmpabc123.tmp").write_bytes(DATA[:40])
+    with caplog.at_level(logging.INFO):
+        make(folder)
+    assert list(folder.iterdir()) == [done]
+    assert mode(folder) == 0o700
+    assert "storage.leftover_removed" in caplog.text
+    assert "tmpabc123" not in caplog.text and str(tmp_path) not in caplog.text
