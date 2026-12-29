@@ -22,7 +22,6 @@ from pydantic import BaseModel
 
 from app.config import Settings, load_settings
 from app.llm import LLMErrorCode, LLMResult
-from app.task import View
 from app.task.session_store import InMemorySessionStore
 from app.web.main import create_app
 
@@ -37,9 +36,8 @@ ZH_RAW2 = "从上个月开始，几乎每周都有 pvmark-zh-raw2"
 ZH_NOTE = "请再写短一点 pvmark-zh-note"
 FB_RAW = "ボタンが小さくて押しにくい pvmark-fb-raw"
 STATIC_RAW = "倉庫の暖房が壊れたまま pvmark-static-raw"
-# Written by the member into the hand-written form of older versions
-# (TRANSITION: STATIC_FORM_APP). No model anonymised it, so an app without that
-# form must never save it.
+# A summary the member wrote by hand and posts to the app (older versions had a
+# form for it). No model anonymised it, so it must never be saved.
 STATIC_SUMMARY = "職場の暖房設備が故障している。pvsum-static"
 
 # LLM output. On disk only as a confirmed item (see _disk.py).
@@ -50,7 +48,7 @@ JA_SUMMARY2 = "ある部署で残業の強要がある。pvsum-ja-2"
 ZH_SUMMARY = "某部门的上司经常要求员工加班。pvsum-zh-1"
 ZH_SUMMARY2 = "某部门存在被要求加班的情况。pvsum-zh-2"
 FB_SUMMARY = "画面のボタンが押しにくいという意見。pvsum-fb"
-# The same for feedback: never published, and never saved without that form.
+# The same for feedback: never published, never saved.
 DFB_SUMMARY = "文字が小さくて読みにくい。pvsum-dfb"
 
 # Feedback about the system (LLM-anonymised and confirmed) is published as a
@@ -60,12 +58,6 @@ DFB_SUMMARY = "文字が小さくて読みにくい。pvsum-dfb"
 FEEDBACK_QUEUE_DIR = "feedback-issues"
 
 MEMBER_TEXTS = (JA_RAW1, JA_RAW2, JA_NOTE, ZH_RAW1, ZH_RAW2, ZH_NOTE, FB_RAW, STATIC_RAW)
-# TRANSITION: does this app still have the hand-written form? Decided by the
-# code, so every flow below knows exactly which behaviour to demand.
-STATIC_FORM_APP = "static_form" in {v.value for v in View}
-# What a member may confirm without a model: something with that form, nothing
-# without it.
-HANDWRITTEN = (STATIC_SUMMARY, DFB_SUMMARY) if STATIC_FORM_APP else ()
 
 SUMMARIES = (
     JA_SUMMARY,
@@ -331,21 +323,9 @@ def _paused_flow(b: Browser, entry: str, lang: str, typed: str, handwritten: str
     expect_view(b, "ended")
 
 
-def degraded_feedback_flow(b: Browser, lang: str = "ja") -> list[str]:
-    """Feedback while the LLM fails. Returns the tickets issued: none, except
-    (TRANSITION) by an app with the hand-written form."""
-    if not STATIC_FORM_APP:
-        _paused_flow(b, "feedback", lang, FB_RAW, DFB_SUMMARY)
-        return []
-    b.start("feedback", lang)
-    b.post("/message", {"text": FB_RAW})
-    expect_view(b, "static_form")
-    b.post("/form", {"summary": DFB_SUMMARY})
-    expect_view(b, "confirm_summary")
-    assert 'id="public-notice"' not in b.last
-    b.post("/confirm", {"action": "confirm"})
-    expect_view(b, "ticket_issued")
-    return [ticket_of(b.last)]
+def paused_feedback_flow(b: Browser, lang: str = "ja") -> None:
+    """Feedback while the LLM fails: nothing is confirmed, no ticket."""
+    _paused_flow(b, "feedback", lang, FB_RAW, DFB_SUMMARY)
 
 
 def queued_feedback(data_dir: Path) -> list[dict[str, Any]]:
@@ -356,19 +336,9 @@ def queued_feedback(data_dir: Path) -> list[dict[str, Any]]:
     ]
 
 
-def degraded_flow(b: Browser, lang: str = "ja") -> list[str]:
-    """An opinion while the LLM fails. Returns the tickets issued, see above."""
-    if not STATIC_FORM_APP:
-        _paused_flow(b, "opinion", lang, STATIC_RAW, STATIC_SUMMARY)
-        return []
-    b.start("opinion", lang)
-    b.post("/message", {"text": STATIC_RAW})
-    expect_view(b, "static_form")
-    b.post("/form", {"summary": STATIC_SUMMARY, "category": "hours"})
-    expect_view(b, "confirm_summary")
-    b.post("/confirm", {"action": "confirm"})
-    expect_view(b, "ticket_issued")
-    return [ticket_of(b.last)]
+def paused_opinion_flow(b: Browser, lang: str = "ja") -> None:
+    """An opinion while the LLM fails: nothing is confirmed, no ticket."""
+    _paused_flow(b, "opinion", lang, STATIC_RAW, STATIC_SUMMARY)
 
 
 def status_lookup(b: Browser, ticket: str, lang: str = "ja") -> None:

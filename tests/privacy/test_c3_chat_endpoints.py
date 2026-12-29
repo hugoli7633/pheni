@@ -32,25 +32,23 @@ from app.storage.submit_hook import StorageBackend, build_storage
 from app.task.submit import Submission
 from app.web.guard_hook import ALLOW
 
-from ._disk import identity  # noqa: F401 - fixture, also for other modules
+from ._disk import real_storage  # noqa: F401 - fixture, also for other modules
 from ._flows import (
     JA_RAW1,
     JA_RAW2,
     NEEDLES,
-    STATIC_FORM_APP,
     STATIC_RAW,
-    STATIC_SUMMARY,
     ZH_RAW1,
     ZH_RAW2,
     Browser,
     FakeLLM,
-    degraded_flow,
     expect_text_given_back,
     expect_view,
     feedback_flow,
     leaked,
     opinion_flow_ja,
     opinion_flow_zh,
+    paused_opinion_flow,
     running_app,
     settings_for,
     status_lookup,
@@ -181,7 +179,7 @@ def _error_paths(b: Browser, lang: str) -> None:
 
 
 @pytest.mark.parametrize("lang", ["ja", "zh"])
-def test_chat_endpoints_log_no_content(tmp_path, identity, logs, capfd, lang):  # noqa: F811
+def test_chat_endpoints_log_no_content(tmp_path, real_storage, logs, capfd, lang):  # noqa: F811
     stream, raw = logs
     data_dir = tmp_path / "data"
     tickets: list[str] = []
@@ -199,22 +197,13 @@ def test_chat_endpoints_log_no_content(tmp_path, identity, logs, capfd, lang):  
 
     # LLM degraded result, then LLM raising with content in the exception.
     with running_app(data_dir, FakeLLM(fail=["clarify"]), client_addr=addr) as b:
-        tickets += degraded_flow(b, lang)
-        if STATIC_FORM_APP:  # TRANSITION
-            b.start("opinion", lang)
-            b.post("/message", {"text": STATIC_RAW})
-            b.post("/form", {"summary": STATIC_SUMMARY + "z" * 1300, "category": "hours"})
-            expect_view(b, "static_form")
-            b.post("/abandon")
+        paused_opinion_flow(b, lang)
     with running_app(
         data_dir, FakeLLM(raise_with=f"model crashed on {STATIC_RAW}"), client_addr=addr
     ) as b:
         b.start("opinion", lang)
         r = b.post("/message", {"text": STATIC_RAW})
-        if STATIC_FORM_APP:  # TRANSITION
-            expect_view(b, "static_form")
-        else:
-            expect_text_given_back(b, r, STATIC_RAW)
+        expect_text_given_back(b, r, STATIC_RAW)
         b.post("/abandon")
 
     # Submit failure (content in the exception), then a successful retry;
@@ -259,8 +248,7 @@ def test_chat_endpoints_log_no_content(tmp_path, identity, logs, capfd, lang):  
         "error_code=WEB_CROSS_SITE",
         "error_code=TASK_INPUT_TOO_LONG",
         "error_code=WEB_TOO_LARGE",
-        # TRANSITION: the event is named after what the app does then.
-        f"event=task.{'degraded' if STATIC_FORM_APP else 'llm_unavailable'} error_code=LLM_TIMEOUT",
+        "event=task.llm_unavailable error_code=LLM_TIMEOUT",
         "event=task.llm_exception error_code=RuntimeError",
         "event=task.submit_failed error_code=RuntimeError",
         "event=task.status_failed error_code=LookupError",

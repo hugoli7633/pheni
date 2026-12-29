@@ -1,6 +1,6 @@
 """Constraint 4: only summaries the member confirmed are saved, as plaintext
 items with an allowlist of fields and a Japan-time date (owner decision
-2026-12-29; before that: as age ciphertext, see TRANSITION in _disk.py).
+2026-12-29). Age ciphertext, used before that, must not appear any more.
 
 What must never be on disk: the raw conversation, a draft the member did not
 confirm, text that no model anonymised, a time of day (in a name, a file time
@@ -17,6 +17,7 @@ end prove that those checks do fail.
 from __future__ import annotations
 
 import ast
+import base64
 import builtins
 import dataclasses
 import io
@@ -29,34 +30,32 @@ from pathlib import Path
 
 import pytest
 
-from app.storage.submit_hook import StorageConfigError, build_storage, serialize_submission
+from app.storage.submit_hook import serialize_submission
+from app.task import View
 from app.task.submit import Submission, SubmissionKind
-from app.web.main import create_app
 
-from ._disk import (  # noqa: F401 - identity is a fixture
-    AGE_MAGIC,
-    APP_ENCRYPTS,
+from ._disk import (  # noqa: F401 - real_storage is a fixture
+    AGE_MARKS,
     JST,
     OUTBOX,
     PLAIN_KEYS,
+    STALE_RECIPIENT,
     TICKET_DB,
     DiskWatch,
-    Identity,
     assert_disk_is_clean,
     check_file,
-    identity,
+    real_storage,
     saved_items,
 )
 from ._flows import (
     FB_SUMMARY,
-    HANDWRITTEN,
+    FEEDBACK_QUEUE_DIR,
     JA_NOTE,
     JA_RAW1,
     JA_RAW2,
     JA_SUMMARY,
     JA_SUMMARY2,
     NEEDLES,
-    STATIC_FORM_APP,
     STATIC_RAW,
     STATIC_SUMMARY,
     ZH_RAW1,
@@ -66,8 +65,6 @@ from ._flows import (
     Browser,
     FakeClock,
     FakeLLM,
-    degraded_feedback_flow,
-    degraded_flow,
     expect_text_given_back,
     expect_view,
     feedback_flow,
@@ -75,6 +72,8 @@ from ._flows import (
     leaked,
     opinion_flow_ja,
     opinion_flow_zh,
+    paused_feedback_flow,
+    paused_opinion_flow,
     queued_feedback,
     running_app,
     settings_for,
@@ -86,12 +85,9 @@ from .test_c1_ip_rate import CODE, V4_A, V6_A, hash_needles, ip_app, ip_needles,
 
 # The only fields a Submission may carry, and the only keys of the JSON that
 # is saved. Adding one (e.g. a raw-text field) must be a reviewed change to
-# this file. TRANSITION: "degraded" only while the app has the static form.
+# this file.
 SUBMISSION_FIELDS = {"kind", "summary", "category", "lang"}
 SUBMISSION_JSON_KEYS = set(PLAIN_KEYS)
-if STATIC_FORM_APP:
-    SUBMISSION_FIELDS |= {"degraded"}
-    SUBMISSION_JSON_KEYS |= {"degraded"}
 
 
 @pytest.fixture
@@ -122,22 +118,21 @@ def _ticket_rows(data_dir: Path) -> int:
 # ---------------------------------------------------------------- what is saved
 
 
-def test_plaintext_storage_has_no_handwritten_form():
-    """TRANSITION: text that no model anonymised may only ever exist as
-    ciphertext. An app that saves plaintext must not have the form."""
-    assert APP_ENCRYPTS or not STATIC_FORM_APP
+def test_there_is_no_handwritten_form():
+    """What is saved is plaintext, so text that no model anonymised must have
+    no way in. (That POST /form is gone: see _paused_flow.)"""
+    assert "static_form" not in {v.value for v in View}
 
 
-def test_only_confirmed_items_reach_the_disk(sandbox, identity, monkeypatch):  # noqa: F811
+def test_only_confirmed_items_reach_the_disk(sandbox, real_storage, monkeypatch):  # noqa: F811
     watch = DiskWatch(monkeypatch)
     data_dir = sandbox / "data"
     tickets: list[str] = []
-    confirmed = (JA_SUMMARY2, ZH_SUMMARY2, *HANDWRITTEN)
+    confirmed = (JA_SUMMARY2, ZH_SUMMARY2)
 
     def scan() -> None:
         assert_disk_is_clean(
             sandbox,
-            identity,
             confirmed=confirmed,
             feedback=(FB_SUMMARY,),
             needles=(*NEEDLES, *tickets),
@@ -152,13 +147,13 @@ def test_only_confirmed_items_reach_the_disk(sandbox, identity, monkeypatch):  #
         # Checked while the app (and its SQLite connection) is still open...
         scan()
     with running_app(data_dir, FakeLLM(fail=["clarify", "anonymize"])) as b:
-        tickets += degraded_flow(b)
-        tickets += degraded_feedback_flow(b)
+        paused_opinion_flow(b)
+        paused_feedback_flow(b)
     # ...and after shutdown.
     scan()
 
     # Positive control: exactly the confirmed summaries did reach the disk.
-    items = saved_items(data_dir, identity, confirmed)
+    items = saved_items(data_dir, confirmed)
     assert sorted(p["summary"] for p in items) == sorted(confirmed)
     assert sorted(p["ticket"] for p in items) == sorted(tickets)
     assert all(set(p) == SUBMISSION_JSON_KEYS for p in items)
@@ -168,7 +163,7 @@ def test_only_confirmed_items_reach_the_disk(sandbox, identity, monkeypatch):  #
     assert len(renamed) >= len(items)
 
 
-def test_no_address_session_or_time_on_disk(sandbox, identity, monkeypatch):  # noqa: F811
+def test_no_address_session_or_time_on_disk(sandbox, real_storage, monkeypatch):  # noqa: F811
     """A member behind the production guard (access code, IP quota) submits an
     opinion and feedback: nothing on disk can be tied to that visit."""
     data_dir = sandbox / "data"
@@ -176,7 +171,7 @@ def test_no_address_session_or_time_on_disk(sandbox, identity, monkeypatch):  # 
     hashes: list[str] = []
     tickets: list[str] = []
     before = datetime.now(JST).date()
-    with ip_app(sandbox, monkeypatch, peer="127.0.0.1", per_day=9, ident=identity) as (b, guard):
+    with ip_app(sandbox, monkeypatch, peer="127.0.0.1", per_day=9) as (b, guard):
         watch = DiskWatch(monkeypatch)  # after the operator's own access-code file
         b.c.event_hooks["response"] = [
             lambda r: sids.update(v for k, v in r.cookies.items() if k == "pheni_sid")
@@ -196,14 +191,13 @@ def test_no_address_session_or_time_on_disk(sandbox, identity, monkeypatch):  # 
     assert len(sids) >= 4, "positive control: session ids were issued"
     assert_disk_is_clean(
         sandbox,
-        identity,
         confirmed=(JA_SUMMARY2,),
         feedback=(FB_SUMMARY,),
         needles=(*NEEDLES, *tickets, *sids, *hashes, *ip_needles(V4_A, V6_A)),
         watch=watch,
         also_allowed=("access_code.json",),
     )
-    items = saved_items(data_dir, identity, (JA_SUMMARY2,))
+    items = saved_items(data_dir, (JA_SUMMARY2,))
     assert len(items) == 2
     today = datetime.now(JST).date()
     assert {i["date"] for i in items} <= {before.isoformat(), today.isoformat()}
@@ -224,7 +218,7 @@ FORGED = {
 
 @pytest.mark.parametrize("state", ["start", "describe", "answer_question", "confirm_summary"])
 @pytest.mark.parametrize("entry", ["opinion", "feedback"])
-def test_forged_posts_never_save_typed_text(sandbox, identity, monkeypatch, entry, state):  # noqa: F811
+def test_forged_posts_never_save_typed_text(sandbox, real_storage, monkeypatch, entry, state):  # noqa: F811
     if entry == "feedback" and state == "answer_question":
         state = "describe"  # feedback has no follow-up question
     watch = DiskWatch(monkeypatch)
@@ -252,18 +246,17 @@ def test_forged_posts_never_save_typed_text(sandbox, identity, monkeypatch, entr
             b.post(path, {**FORGED, **extra})
     assert_disk_is_clean(
         sandbox,
-        identity,
         confirmed=(model_text,),
         feedback=(model_text,),
         needles=("pvmark", "pvsum-static", STATIC_RAW, STATIC_SUMMARY),
         watch=watch,
     )
     # A plain confirm on the confirm page saves the model's text, once.
-    saved = len(saved_items(data_dir, identity, (model_text,))) + len(queued_feedback(data_dir))
+    saved = len(saved_items(data_dir, (model_text,))) + len(queued_feedback(data_dir))
     assert saved == (1 if state == "confirm_summary" else 0)
 
 
-def test_failed_revision_saves_only_the_text_on_the_page(sandbox, identity):  # noqa: F811
+def test_failed_revision_saves_only_the_text_on_the_page(sandbox, real_storage):  # noqa: F811
     """The model fails while the member asks for a change: the note is never
     saved; what can still be confirmed is the summary the model wrote."""
     data_dir = sandbox / "data"
@@ -273,18 +266,12 @@ def test_failed_revision_saves_only_the_text_on_the_page(sandbox, identity):  # 
         llm.fail = {"clarify", "categorize", "anonymize"}
         r = b.post("/confirm", {"action": "revise", "note": JA_NOTE})
         assert files_under(data_dir / OUTBOX) == [] and _ticket_rows(data_dir) == 0
-        if STATIC_FORM_APP:  # TRANSITION: the hand-written form takes over
-            expect_view(b, "static_form")
-            b.post("/form", {"summary": STATIC_SUMMARY, "category": "hours"})
-            confirmed = STATIC_SUMMARY
-        else:
-            expect_text_given_back(b, r, JA_NOTE)
-            assert JA_SUMMARY in b.last
-            confirmed = JA_SUMMARY
+        expect_text_given_back(b, r, JA_NOTE)
+        assert JA_SUMMARY in b.last
         expect_view(b, "confirm_summary")
         b.post("/confirm", {"action": "confirm"})
         ticket = ticket_of(b.last)
-    [item] = saved_items(data_dir, identity, (confirmed,))
+    [item] = saved_items(data_dir, (JA_SUMMARY,))
     assert item["ticket"] == ticket
 
 
@@ -298,7 +285,7 @@ def _reach_confirm(b: Browser, lang: str = "ja") -> None:
     expect_view(b, "confirm_summary")
 
 
-def test_only_confirmed_summaries_saved(tmp_path, identity):  # noqa: F811
+def test_only_confirmed_summaries_saved(tmp_path, real_storage):  # noqa: F811
     data_dir = tmp_path / "data"
     outbox = data_dir / "outbox"
     clock = FakeClock()
@@ -404,38 +391,17 @@ def test_only_confirmed_summaries_saved(tmp_path, identity):  # noqa: F811
         files = files_under(outbox)
         assert len(files) == 1
         assert _ticket_rows(data_dir) == 1
-        [payload] = saved_items(data_dir, identity, (JA_SUMMARY,))
+        [payload] = saved_items(data_dir, (JA_SUMMARY,))
         assert payload["summary"] == JA_SUMMARY
 
     # The model fails: what the member wrote is not saved.
     with running_app(data_dir, FakeLLM(fail=["clarify"])) as b:
-        if not STATIC_FORM_APP:
-            assert degraded_flow(b) == []
-            assert len(files_under(outbox)) == 1
-            assert _ticket_rows(data_dir) == 1
-            return
-        # TRANSITION: writing the summary is not confirming it.
-        b.start("opinion")
-        b.post("/message", {"text": STATIC_RAW})
-        expect_view(b, "static_form")
-        b.post("/form", {"summary": STATIC_SUMMARY, "category": "hours"})
-        expect_view(b, "confirm_summary")
-        assert len(files_under(outbox)) == 1
-        b.post("/confirm", {"action": "abandon"})
+        paused_opinion_flow(b)
         assert len(files_under(outbox)) == 1
         assert _ticket_rows(data_dir) == 1
 
 
 # ---------------------------------------------------------------- keys
-
-
-def _exception_chain(exc: BaseException) -> list[BaseException]:
-    chain: list[BaseException] = []
-    e: BaseException | None = exc
-    while e is not None and e not in chain:
-        chain.append(e)
-        e = e.__cause__ or e.__context__
-    return chain
 
 
 SECRET_ENV_VARS = (
@@ -448,65 +414,16 @@ SECRET_ENV_VARS = (
 )
 
 
-def _refuses_a_private_key(monkeypatch, data_dir: Path, secret: str, public: str) -> None:
-    """TRANSITION: only for an app that reads PHENI_AGE_RECIPIENTS."""
-    from app.storage.crypto import load_recipients
-
-    # 1. A private key in PHENI_AGE_RECIPIENTS refuses to start, alone or
-    #    mixed with a valid public key, upper or lower case (age keys are
-    #    Bech32, which is case-insensitive). No error message anywhere in the
-    #    exception chain (load_recipients, build_storage, create_app) may
-    #    contain the configured key: a traceback would print it.
-    for value in (
-        secret,
-        f"{public},{secret}",
-        secret.lower(),
-        f"{public}, {secret.lower()} ",
-    ):
-        monkeypatch.setenv("PHENI_AGE_RECIPIENTS", value)
-        for call, expected in (
-            (load_recipients, ValueError),
-            (lambda: build_storage(settings_for(data_dir).storage), StorageConfigError),
-            (lambda: create_app(settings_for(data_dir), llm=None), StorageConfigError),
-        ):
-            with pytest.raises(expected) as exc_info:
-                call()
-            for err in _exception_chain(exc_info.value):
-                text = " ".join([str(err), *map(str, err.args)]).upper()
-                assert secret.upper() not in text, (
-                    f"{type(err).__name__} message echoes the private key ({value[:6]!r}...)"
-                )
-        assert not data_dir.exists()
-
-    # The entry point exits instead of serving.
-    import app.__main__ as entry
-
-    monkeypatch.setenv("PHENI_AGE_RECIPIENTS", secret)
-    monkeypatch.setenv("PHENI_DATA_DIR", str(data_dir))
-    monkeypatch.setattr(entry, "configure_logging", lambda: None)
-    served: list[object] = []
-    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: served.append(a))
-    with pytest.raises(SystemExit) as sys_exit:
-        entry.main()
-    assert served == []
-    assert secret.upper() not in str(sys_exit.value.code).upper()
-
-
 def test_server_holds_and_reads_no_private_key(sandbox, monkeypatch):
-    ident = Identity()
-    public = ident.recipient
-    secret = str(ident.key) if ident.key is not None else "AGE-SECRET-KEY-" + "1" + "Q" * 58
-    assert secret.startswith("AGE-SECRET-KEY-")
+    public = STALE_RECIPIENT
+    secret = "AGE-SECRET-KEY-" + "1" + "Q" * 58
     monkeypatch.delenv("PHENI_DEV_FAKE_STORAGE", raising=False)
     data_dir = sandbox / "data"
 
-    # 1. The key setting: checked while it is in use, else not read at all.
-    if APP_ENCRYPTS:
-        _refuses_a_private_key(monkeypatch, data_dir, secret, public)
-    else:
-        for path in app_python_files():
-            for lit in string_literals(path):
-                assert "PHENI_AGE_" not in lit, f"{rel(path)} still names the key setting"
+    # 1. The old key setting is not read at all.
+    for path in app_python_files():
+        for lit in string_literals(path):
+            assert "PHENI_AGE_" not in lit, f"{rel(path)} still names the key setting"
 
     # 2. app/ contains no decryption code at all.
     forbidden_names = {"decrypt", "decrypt_file", "decrypt_io", "Identity", "passphrase"}
@@ -552,7 +469,8 @@ def test_server_holds_and_reads_no_private_key(sandbox, monkeypatch):
         p.write_text(secret + "\n", encoding="utf-8")
     for var, p in zip(SECRET_ENV_VARS, planted, strict=False):
         monkeypatch.setenv(var, str(p))
-    monkeypatch.setenv("PHENI_AGE_RECIPIENTS", public)
+    # Even a private key left in the old setting changes nothing.
+    monkeypatch.setenv("PHENI_AGE_RECIPIENTS", f"{public},{secret}")
 
     opened: list[Path] = []
     real_open = builtins.open
@@ -586,7 +504,7 @@ def test_server_holds_and_reads_no_private_key(sandbox, monkeypatch):
 
     # 4. Nothing of the configured or planted keys was copied anywhere, and
     #    the opinion was saved as usual.
-    [item] = saved_items(data_dir, ident, (JA_SUMMARY2,))
+    [item] = saved_items(data_dir, (JA_SUMMARY2,))
     assert item["ticket"] == ticket
     for path in files_under(sandbox):
         if path not in planted:
@@ -662,13 +580,24 @@ def _json(**changes: object) -> bytes:
 
 def test_the_good_sample_passes(tmp_path):
     path = _put(tmp_path, _json())
-    assert check_file(path, Identity(), (JA_SUMMARY,)) == _good_item()
-    assert_disk_is_clean(tmp_path, Identity(), confirmed=(JA_SUMMARY,), needles=NEEDLES)
+    assert check_file(path, (JA_SUMMARY,)) == _good_item()
+    assert_disk_is_clean(tmp_path, confirmed=(JA_SUMMARY,), needles=NEEDLES)
     # An item may leave out fields, but not the three that make it an item.
     path.write_bytes(_json(ticket="<drop>", category=None))
     os.utime(path, (MIDNIGHT.timestamp(), MIDNIGHT.timestamp()))
-    check_file(path, Identity(), (JA_SUMMARY,))
+    check_file(path, (JA_SUMMARY,))
 
+
+AGE_SAMPLE = (
+    AGE_MARKS[0]
+    + b"\n-> X25519 TEiF0ypqr+bpvcqXNyCVJpL7OuwPdVwPL7KQEbFDOCc\n"
+    + b"EmECAEcKN+n/Vs9SbWiV+Hu0r+E8R77DdWYyd83nw7U\n"
+    + b"--- Vn+54jqiiUCE+WZcEVY3f1sqHjlu/z1LCQ/T7Xm7qI0\n"
+    + bytes(range(128, 256))
+)
+AGE_ARMORED_SAMPLE = (
+    AGE_MARKS[1] + b"\n" + base64.encodebytes(AGE_SAMPLE) + b"-----END AGE ENCRYPTED FILE-----\n"
+)
 
 BAD_CONTENT = {
     "unknown_field": (_json(note="x"), "must not be saved"),
@@ -703,7 +632,10 @@ BAD_CONTENT = {
     "a_list": (b"[" + _json() + b"]", "not a JSON object"),
     "not_json": (JA_RAW1.encode(), "not an allowlisted"),
     "empty": (b"", "not an allowlisted"),
-    "fake_age": (AGE_MAGIC + b"\n" + JA_RAW1.encode(), "age"),
+    # A fixed sample of what versions up to 0.1.13 saved, and its text form.
+    "age_ciphertext": (AGE_SAMPLE, "age ciphertext"),
+    "age_armored": (AGE_ARMORED_SAMPLE, "age ciphertext"),
+    "age_after_other_bytes": (b"\n" + AGE_SAMPLE, "age ciphertext"),
 }
 
 
@@ -712,7 +644,7 @@ def test_bad_content_fails_the_check(tmp_path, case):
     data, reason = BAD_CONTENT[case]
     _put(tmp_path, data)
     with pytest.raises(AssertionError, match=reason):
-        assert_disk_is_clean(tmp_path, Identity(), confirmed=(JA_SUMMARY,), needles=())
+        assert_disk_is_clean(tmp_path, confirmed=(JA_SUMMARY,), needles=())
 
 
 BAD_FILES = {
@@ -720,6 +652,7 @@ BAD_FILES = {
     "sequence_in_name": {"name": "opinion-1.json"},
     "time_based_uuid": {"name": "7d444840-9dc0-11d1-b245-5ffdce74fad2.json"},
     "ticket_in_name": {"name": "ABCD-EFGH-JKMN.json"},
+    "age_name": {"name": GOOD_NAME.replace(".json", ".age")},
     "wrong_suffix": {"name": GOOD_NAME.replace(".json", ".txt")},
     "left_over_tmp": {"name": GOOD_NAME.replace(".json", ".tmp")},
     "mtime_now": {"when": MIDNIGHT + timedelta(hours=14, minutes=5, seconds=7)},
@@ -734,7 +667,7 @@ BAD_FILES = {
 def test_bad_name_time_or_mode_fails_the_check(tmp_path, case):
     _put(tmp_path, _json(), **BAD_FILES[case])
     with pytest.raises(AssertionError):
-        assert_disk_is_clean(tmp_path, Identity(), confirmed=(JA_SUMMARY,), needles=())
+        assert_disk_is_clean(tmp_path, confirmed=(JA_SUMMARY,), needles=())
 
 
 @pytest.mark.parametrize("where", ["data/draft.json", "data/session.db", "cwd/x.txt", "tmp/y"])
@@ -743,14 +676,52 @@ def test_any_other_file_fails_the_check(tmp_path, where):
     path.parent.mkdir(parents=True)
     path.write_bytes(_json())
     with pytest.raises(AssertionError):
-        assert_disk_is_clean(tmp_path, Identity(), confirmed=(JA_SUMMARY,), needles=())
+        assert_disk_is_clean(tmp_path, confirmed=(JA_SUMMARY,), needles=())
+
+
+@pytest.mark.parametrize("data", [AGE_SAMPLE, AGE_ARMORED_SAMPLE], ids=["binary", "armored"])
+@pytest.mark.parametrize(
+    "where",
+    [
+        f"data/{OUTBOX}/{GOOD_NAME.replace('.json', '.age')}",
+        f"data/{FEEDBACK_QUEUE_DIR}/{GOOD_NAME}",
+        f"data/{TICKET_DB}",
+        f"data/{TICKET_DB}-journal",
+        "data/access_code.json",
+        "tmp/x",
+    ],
+)
+def test_age_ciphertext_fails_the_check_anywhere(tmp_path, where, data):
+    path = tmp_path / where
+    path.parent.mkdir(parents=True)
+    path.write_bytes(data)
+    with pytest.raises(AssertionError, match="an age file|age ciphertext"):
+        assert_disk_is_clean(
+            tmp_path, confirmed=(JA_SUMMARY,), needles=(), also_allowed=("access_code.json",)
+        )
+
+
+def test_age_file_that_is_gone_again_fails_the_check(tmp_path, monkeypatch):
+    """Renamed or deleted along the way, or only ever opened for writing."""
+    outbox = tmp_path / "data" / OUTBOX
+    outbox.mkdir(parents=True, mode=0o700)
+    for name, data in (("x.tmp", AGE_SAMPLE), ("x.age", b""), ("x.age", _json())):
+        with monkeypatch.context() as m:
+            watch = DiskWatch(m)
+            fd = os.open(outbox / name, os.O_CREAT | os.O_WRONLY, 0o600)
+            os.write(fd, data)
+            os.close(fd)
+            os.unlink(outbox / name)
+        assert files_under(tmp_path) == []
+        with pytest.raises(AssertionError, match="an age file|age ciphertext"):
+            assert_disk_is_clean(tmp_path, confirmed=(JA_SUMMARY,), needles=(), watch=watch)
 
 
 def test_open_outbox_folder_and_late_chmod_fail_the_check(tmp_path, monkeypatch):
     path = _put(tmp_path, _json())
     path.parent.chmod(0o755)
     with pytest.raises(AssertionError, match="0700"):
-        assert_disk_is_clean(tmp_path, Identity(), confirmed=(JA_SUMMARY,), needles=())
+        assert_disk_is_clean(tmp_path, confirmed=(JA_SUMMARY,), needles=())
     path.parent.chmod(0o700)
     # Written with the default mode first, 0600 only afterwards.
     watch = DiskWatch(monkeypatch)
@@ -758,4 +729,4 @@ def test_open_outbox_folder_and_late_chmod_fail_the_check(tmp_path, monkeypatch)
         f.write(_json())
     os.utime(path, (MIDNIGHT.timestamp(), MIDNIGHT.timestamp()))
     with pytest.raises(AssertionError, match="created with mode"):
-        assert_disk_is_clean(tmp_path, Identity(), confirmed=(JA_SUMMARY,), needles=(), watch=watch)
+        assert_disk_is_clean(tmp_path, confirmed=(JA_SUMMARY,), needles=(), watch=watch)
