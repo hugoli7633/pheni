@@ -10,6 +10,10 @@ public client's IP; Caddy (``trusted_proxies`` = loopback) appends its own
 peer (tailscaled, 127.0.0.1); the app's direct peer is Caddy on loopback.
 See deploy/macos/funnel.md for what was verified and how.
 
+Through the self-hosted entry (deploy/edge/README.md) Caddy takes the address
+from HAProxy's PROXY header, drops the browser's X-Forwarded-For and sets it to
+that address alone.
+
 :class:`ClientAddressResolver` therefore trusts X-Forwarded-For only when the
 direct peer is a trusted proxy (loopback by default, ``PHENI_TRUSTED_PROXIES``
 to change), and takes the right-most hop that is not a trusted proxy. A

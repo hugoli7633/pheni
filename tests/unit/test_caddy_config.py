@@ -92,7 +92,8 @@ def test_maintenance_matcher_uses_explicit_root() -> None:
     )
     assert proc.returncode == 0, proc.stderr
     cfg = json.loads(proc.stdout)
-    routes = cfg["apps"]["http"]["servers"]["srv0"]["routes"]
+    (handler,) = cfg["apps"]["http"]["servers"]["srv0"]["named_routes"]["pheni"]["handle"]
+    routes = handler["routes"]
     flagged = [r for r in routes if any("file" in m for m in r.get("match", []))]
     assert len(flagged) == 1, "expected exactly one file-matcher route"
     file_matcher = next(m["file"] for m in flagged[0]["match"] if "file" in m)
@@ -137,11 +138,11 @@ def test_default_maintenance_text_needs_no_editing() -> None:
 def test_templates_read_only_the_maintenance_subdirectory() -> None:
     lines = [line for line in _directive_lines() if line]
     roots = [lines[i + 1] for i, line in enumerate(lines) if line.startswith("templates")]
-    assert roots == ["root {$PHENI_DATA_DIR:/srv/pheni/data}/maintenance"] * 2
+    assert roots == ["root {$PHENI_DATA_DIR:/srv/pheni/data}/maintenance"]
     # Requests are only ever served from the page directory (the other `root`
     # is the flag matcher's, which serves nothing).
     served = [line for line in lines if line.startswith("root *")]
-    assert served == ["root * {$PHENI_CADDY_ROOT:/srv/pheni/deploy/caddy}"] * 2
+    assert served == ["root * {$PHENI_CADDY_ROOT:/srv/pheni/deploy/caddy}"]
 
 
 @pytest.mark.skipif(

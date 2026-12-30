@@ -152,6 +152,21 @@ def _version_html(version: str, commit: str, source_url: str | None) -> str:
     return f'{label} (<span id="commit">{_commit_html(commit, source_url)}</span>)'
 
 
+def _site_urls(settings: Settings, host: str | None) -> dict[str, str] | None:
+    """The two addresses (None: not configured), and which one to point out:
+    the other one than the member is using. ``host`` is only compared."""
+    primary, backup = settings.web.primary_url, settings.web.backup_url
+    if not primary or not backup:
+        return None
+    on_backup = host == backup.removeprefix("https://")
+    return {
+        "primary": primary,
+        "backup": backup,
+        "other": primary if on_backup else backup,
+        "other_kind": "primary" if on_backup else "backup",
+    }
+
+
 def _feedback_issues_url(settings: Settings) -> str | None:
     """Public list of published member feedback, or None (no link)."""
     if settings.storage is not None:
@@ -452,6 +467,7 @@ def create_app(
             # Text the member typed, given back after a guard rejection.
             "draft": draft,
             "intake_paused": intake_paused(),
+            "site_urls": _site_urls(settings, request.headers.get("host")),
             "service_status": service_status,
             # "How it works / your data" dialog over the entry choice: once
             # right after the access code, or when the member asks (?guide=1).

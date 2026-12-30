@@ -61,7 +61,8 @@ member the URL. Every item is either a command to run or a thing to verify.
   **Automatically log in as** is set to the service user.
 - [ ] **Firewall on**: System Settings → Network → Firewall, or
   `sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate on`.
-  Nothing needs to be opened manually: the only inbound path is Tailscale.
+  Nothing needs to be opened manually: the only inbound path is Tailscale, for
+  the self-hosted entry too.
 
 ## 3. Access (privacy constraint 4)
 
@@ -173,6 +174,32 @@ member the URL. Every item is either a command to run or a thing to verify.
       `grep -c '<a word you typed>' {$PHENI_DATA_DIR}/logs/llm.log` is 0.
 - [ ] **/status (health) check**: `curl -fsS http://127.0.0.1:8088/healthz`
       through Caddy, and the same via the Funnel URL.
+- [ ] **Self-hosted entry** (only with `PHENI_EDGE_DOMAIN`;
+      [../edge/README.md](../edge/README.md)):
+
+      ```sh
+      lsof -nP -iTCP:8444 -sTCP:LISTEN     # caddy: 127.0.0.1:8444 only (tailscaled may
+                                           # show the tailnet address)
+      lsof -nP -iTCP:443 -iTCP:80 -sTCP:LISTEN   # no caddy
+      grep 'self-hosted entry is OFF' ~/.local/share/pheni/logs/caddy.log | tail -1
+      stat -f '%Lp' ~/.local/share/pheni-tls     # 700
+      curl -fsS https://<domain>/healthz
+      dig +short CAA <domain>              # the two records, nothing else
+      tailscale serve status               # 8444: tailnet only, not Funnel
+      ```
+
+      From a phone on mobile data, do the one-time client address check of
+      `funnel.md` on this address too (limit 1, two conversations, "come back
+      tomorrow"), then from another network: that one must still be able to
+      start. Afterwards `grep -cE '([0-9]+\.){3}[0-9]+' logs/caddy.log` counts
+      nothing new, and on the entry server `journalctl -u haproxy` has only
+      systemd's start and stop lines. VPC flow logs are off.
+- [ ] **Both addresses on the pages** (`PHENI_PRIMARY_URL`, `PHENI_BACKUP_URL`): the
+      dialog after the access code names both, and each opens. The access code
+      page does not mention them.
+- [ ] **Certificate end date**, monthly: `openssl s_client -connect <domain>:443
+      -servername <domain> </dev/null 2>/dev/null | openssl x509 -noout -enddate`
+      is more than two weeks away.
 - [ ] **Funnel on**: `tailscale funnel status` shows the public URL; see
       [funnel.md](funnel.md) — exact syntax varies by version.
 
@@ -200,6 +227,7 @@ member the URL. Every item is either a command to run or a thing to verify.
 
 ## 7. Tell the members
 
-- [ ] Hand out the access code and the Funnel URL.
+- [ ] Hand out the access code and the address(es): the self-hosted one as the main
+      address if it is in use, and the Funnel URL as the backup.
 - [ ] `docs/for-members.md` explains what is and is not kept; make sure the
       funnel/Cloudflare caveat from [funnel.md](funnel.md) is reflected there.

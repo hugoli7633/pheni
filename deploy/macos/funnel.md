@@ -6,6 +6,10 @@ reach the app directly). Tailscale Funnel puts it on the public internet with
 TLS; tailnet devices reach it through tailscaled's proxy, never by connecting
 to the mini's LAN address.
 
+This is the backup address once the optional self-hosted entry
+([../edge/README.md](../edge/README.md)) is in use, and the only one before.
+Nothing on this page changes with it.
+
 ## Why Funnel
 
 - The app makes exactly one egress call: the configured local OpenAI-compatible
@@ -42,8 +46,10 @@ tailscale funnel 8088 on        # or: tailscale funnel 8088
 curl -fsS https://<machine>.<tailnet>.ts.net/healthz
 ```
 
-**Use the HTTP proxy form above (`tailscale funnel 8088`), not `--tcp` or
-`--tls-terminated-tcp`.** Only the HTTP proxy form passes the client address
+**For the Funnel, use the HTTP proxy form above (`tailscale funnel 8088`), not
+`--tcp` or `--tls-terminated-tcp`.** (The self-hosted entry does use
+`tailscale serve --tcp`, on another port and only inside the tailnet; there the
+address comes in HAProxy's PROXY header.) Only the HTTP proxy form passes the client address
 to Caddy (see "Client address" below); in TCP mode the per-IP daily quota
 silently stops applying (the app logs `guard.ip_unknown` for every new
 session).
@@ -56,7 +62,8 @@ again — check `--help` for your version).
 - Requests to `https://<machine>.<tailnet>.ts.net` arrive at the Funnel edge,
   are forwarded over the tailnet to Caddy on this Mac, which proxies to the
   app on `127.0.0.1:8000`.
-- Caddy writes **no access log** (no `log` directive in the Caddyfile), so no
+- Caddy writes **no access log** (no `log` directive in the Caddyfile), and
+  run-caddy.sh takes client addresses out of its other messages, so no
   client IP or request body lands on disk here either.
 - The app sets `PHENI_COOKIE_SECURE=1` behind this HTTPS front (the default).
 
@@ -127,7 +134,8 @@ browser ──TCP──▶ Funnel relay ──tailnet──▶ tailscaled (TLS e
    the only place that decides. No address: no per-IP limit for that request
    (event `guard.ip_unknown`), never one shared bucket.
 
-Nothing on the path logs the address: Caddy has no `log` directive, the app
+Nothing on the path logs the address: Caddy has no `log` directive and
+run-caddy.sh filters its own messages (`../caddy/stderr-filter.awk`), the app
 logs event types only, and the address is hashed in memory with a daily
 salt.
 

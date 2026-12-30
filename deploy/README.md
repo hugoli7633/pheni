@@ -4,6 +4,7 @@
 |---|---|---|
 | `caddy/` | `Caddyfile` (no access log) + static bilingual `maintenance.html` | P2 |
 | `macos/` | launchd LaunchAgents + wrappers + install/uninstall, Tailscale Funnel notes ([funnel.md](macos/funnel.md)), go-live [checklist](macos/checklist.md) | P1/P2 |
+| `edge/` | the optional self-hosted public entry: HAProxy config and [guide](edge/README.md) | P2 |
 | `linux/` | systemd unit / docker compose | P2 |
 
 Deployment is manual and goes through PR + CI + human review (see CLAUDE.md).
@@ -21,6 +22,15 @@ Funnel HTTPS exposure of Caddy `:8088`, and the go-live
 [macos/checklist.md](macos/checklist.md). The app itself only knows
 `PHENI_LLM_BASE_URL`, so the model job can be swapped for any other
 OpenAI-compatible runtime.
+
+## Two public entries
+
+Caddy serves the Funnel entry on `127.0.0.1:8088`. With `PHENI_EDGE_DOMAIN` set it
+also serves the self-hosted entry on `127.0.0.1:8444`, with TLS and only for
+connections that carry a PROXY header ([edge/README.md](edge/README.md)). Both use
+the same routes in the Caddyfile, so the maintenance flag, the maintenance page
+and the proxy settings apply to both. Unset, nothing changes: no second port, no
+certificate, no connection to a CA.
 
 ## Maintenance mode (Caddy)
 
@@ -113,6 +123,17 @@ http://127.0.0.1:8088/` shows `503` and the expected text; remove the flag again
 | `PHENI_CADDY_ROOT` | `/srv/pheni/deploy/caddy` | directory with the maintenance page |
 | `PHENI_COMMIT_SHA` | unset | shown in the maintenance page footer |
 
+Set by `run-caddy.sh` for the self-hosted entry, not by hand: `PHENI_EDGE_SITE`,
+`PHENI_EDGE_ACME_CA`. `PHENI_EDGE_PORT` (8444) exists for the tests. What goes into
+the env file instead:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PHENI_EDGE_DOMAIN` | unset | domain of the self-hosted entry; unset or empty = off |
+| `PHENI_EDGE_ACME` | `production` | `staging`: test certificates from Let's Encrypt's staging CA |
+| `PHENI_EDGE_TLS_DIR` | `~/.local/share/pheni-tls` | certificates, their keys and the ACME account (0700, outside the repository) |
+| `PHENI_PRIMARY_URL`, `PHENI_BACKUP_URL` | unset | read by the app: the two addresses, `https://host` each. Both or neither; when set, the pages name them and describe the way through the entry server. Set them only once the entry is in use |
+
 ### Checking the config
 
 ```sh
@@ -127,6 +148,12 @@ on PATH (it skips with a reason otherwise).
 - There is deliberately **no `log` directive**: Caddy writes no per-request access
   log, so client IPs and request bodies never reach disk (privacy constraint 3;
   `tests/privacy/test_repo_hygiene.py` enforces this).
+- Caddy's own messages do name client addresses in some cases (a reply that breaks
+  off is logged with the request and its `X-Forwarded-For`). `run-caddy.sh`
+  therefore passes them through `caddy/stderr-filter.awk`, for both entries: it
+  keeps level, logger and message, and errors of certificate management, without
+  IP addresses and with the hour only. Run Caddy with this filter in any other
+  deployment too.
 - Caddy sets **no CSP** and no other security header on proxied app responses —
   the app sets its own (`app/web/main.py`). Headers are added to the maintenance
   page only, which Caddy serves without the app involved.
