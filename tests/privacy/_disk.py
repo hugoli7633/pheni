@@ -1,25 +1,20 @@
 """What the server may leave on disk, checked file by file (PROTECTED: see CLAUDE.md).
 
 Constraint 4: the only member content on disk is a summary the member
-confirmed, as an item in ``<data dir>/outbox``. An item is either
-
-* plaintext JSON whose keys are a subset of :data:`PLAIN_KEYS`, each in its
-  exact format, with a Japan-time date and nothing finer; or
-* (transition) valid age ciphertext, only while the app still has its
-  encryption module, holding such an item for this test's own key.
+confirmed, as an item in ``<data dir>/outbox``: plaintext JSON whose keys are
+a subset of :data:`PLAIN_KEYS`, each in its exact format, with a Japan-time
+date and nothing finer.
 
 Everything else fails: an unknown key, an unknown file, a file name that is
 not a random UUID, a modification time other than 00:00 Japan time of the
 item's date, a mode other than 0600, or a text the member did not confirm.
-
-TRANSITION: every line marked with that word goes once the plaintext storage
-is on main and the age branch can be dropped.
+So does age ciphertext (used until 0.1.13), anywhere and under any name:
+nobody could check what it holds.
 """
 
 from __future__ import annotations
 
 import builtins
-import importlib.util
 import io
 import json
 import os
@@ -37,14 +32,9 @@ from app.task.categories import load_categories
 
 from ._flows import FEEDBACK_QUEUE_DIR, files_under, leaked
 
-try:  # TRANSITION: the dependency goes away together with the encryption
-    import pyrage
-    from pyrage import x25519
-except ImportError:
-    pyrage = None
-
 JST = timezone(timedelta(hours=9))
-AGE_MAGIC = b"age-encryption.org/v1"  # TRANSITION
+# The first bytes of an age file: binary, and ASCII-armored.
+AGE_MARKS = (b"age-encryption.org/v1", b"-----BEGIN AGE ENCRYPTED FILE-----")
 SQLITE_MAGIC = b"SQLite format 3\x00"
 TICKET_DB = "tickets.sqlite3"
 OUTBOX = "outbox"
@@ -52,40 +42,24 @@ OUTBOX = "outbox"
 # The only keys of a plaintext item. Adding one must be a reviewed change here.
 PLAIN_KEYS = frozenset({"schema", "ticket", "kind", "category", "summary", "lang", "date"})
 REQUIRED_KEYS = frozenset({"kind", "summary", "date"})
-AGE_KEYS = PLAIN_KEYS | {"degraded"}  # TRANSITION: inside the ciphertext only
 TICKET_FORMAT = re.compile(r"[2-9A-HJKMNP-Z]{4}(?:-[2-9A-HJKMNP-Z]{4}){2}")
 DATE_FORMAT = re.compile(r"\d{4}-\d{2}-\d{2}")
 MAX_SUMMARY = 1200
-
-# TRANSITION: does this app still encrypt? Decided by the code, never by what
-# is found on disk, so a plaintext app cannot fall back to "looks like age".
-APP_ENCRYPTS = importlib.util.find_spec("app.storage.crypto") is not None
 
 # A production env file may still hold this setting after the encryption is
 # gone; the app must start with it (and ignore it).
 STALE_RECIPIENT = "age1" + "q" * 58
 
 
-class Identity:
-    """TRANSITION: the representative's key for this test (memory only)."""
-
-    def __init__(self) -> None:
-        self.key = x25519.Identity.generate() if pyrage is not None else None
-
-    @property
-    def recipient(self) -> str:
-        return str(self.key.to_public()) if self.key is not None else STALE_RECIPIENT
-
-    def configure(self, monkeypatch: pytest.MonkeyPatch) -> Identity:
-        """Real storage, configured as in production."""
-        monkeypatch.setenv("PHENI_AGE_RECIPIENTS", self.recipient)
-        monkeypatch.delenv("PHENI_DEV_FAKE_STORAGE", raising=False)
-        return self
+def use_real_storage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Real storage, configured as in production."""
+    monkeypatch.setenv("PHENI_AGE_RECIPIENTS", STALE_RECIPIENT)
+    monkeypatch.delenv("PHENI_DEV_FAKE_STORAGE", raising=False)
 
 
 @pytest.fixture
-def identity(monkeypatch: pytest.MonkeyPatch) -> Identity:
-    return Identity().configure(monkeypatch)
+def real_storage(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_real_storage(monkeypatch)
 
 
 # ---------------------------------------------------------------- one item
@@ -97,9 +71,9 @@ def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return dict(pairs)
 
 
-def _check_fields(item: Any, allowed: frozenset[str], confirmed: Collection[str]) -> None:
+def _check_fields(item: Any, confirmed: Collection[str]) -> None:
     assert isinstance(item, dict), "not a JSON object"
-    unknown = set(item) - allowed
+    unknown = set(item) - PLAIN_KEYS
     assert not unknown, f"fields that must not be saved: {sorted(unknown)}"
     assert set(item) >= REQUIRED_KEYS, f"missing fields: {sorted(REQUIRED_KEYS - set(item))}"
     if "schema" in item:
@@ -125,33 +99,27 @@ def _check_fields(item: Any, allowed: frozenset[str], confirmed: Collection[str]
     assert item["summary"] in confirmed, "summary: not a text the member confirmed"
 
 
-def check_item(data: bytes, ident: Identity, confirmed: Collection[str]) -> dict[str, Any]:
+def check_not_age(path: Path, data: bytes) -> None:
+    assert path.suffix.lower() != ".age", f"an age file: {path.name}"
+    assert not any(mark in data for mark in AGE_MARKS), f"age ciphertext in {path.name}"
+
+
+def check_item(data: bytes, confirmed: Collection[str]) -> dict[str, Any]:
     """The item in ``data``, or AssertionError if it may not be on disk."""
-    if data.startswith(AGE_MAGIC):  # TRANSITION: this branch
-        assert APP_ENCRYPTS and ident.key is not None, "age data from an app that has no age"
-        try:
-            plaintext = pyrage.decrypt(data, [ident.key])
-        except pyrage.DecryptError as e:
-            raise AssertionError("not valid age ciphertext for the representative's key") from e
-        item = json.loads(plaintext, object_pairs_hook=_no_duplicate_keys)
-        _check_fields(item, AGE_KEYS, confirmed)
-        assert item["kind"] in ("opinion", "feedback")
-        return item
     try:
         item = json.loads(data.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
     except ValueError as e:
         raise AssertionError(f"not an allowlisted item: {data[:40]!r}") from e
-    _check_fields(item, PLAIN_KEYS, confirmed)
+    _check_fields(item, confirmed)
     assert item["kind"] == "opinion", "only opinions are kept in the outbox"
     return item
 
 
-def check_file(path: Path, ident: Identity, confirmed: Collection[str]) -> dict[str, Any]:
+def check_file(path: Path, confirmed: Collection[str]) -> dict[str, Any]:
     """:func:`check_item`, plus the file's own name, time, mode and folder."""
-    data = path.read_bytes()
-    item = check_item(data, ident, confirmed)
-    encrypted = data.startswith(AGE_MAGIC)  # TRANSITION
-    assert path.suffix == (".age" if encrypted else ".json"), f"unexpected file name {path.name}"
+    check_not_age(path, path.read_bytes())
+    item = check_item(path.read_bytes(), confirmed)
+    assert path.suffix == ".json", f"unexpected file name {path.name}"
     _check_random_name(path)
     st = path.stat()
     midnight = datetime.combine(date.fromisoformat(item["date"]), datetime.min.time(), tzinfo=JST)
@@ -159,8 +127,7 @@ def check_file(path: Path, ident: Identity, confirmed: Collection[str]) -> dict[
         "the file time is not 00:00 Japan time of the item's date"
     )
     assert st.st_mode & 0o777 == 0o600, f"{path.name} is not 0600"
-    if not encrypted:  # TRANSITION: always
-        assert path.parent.stat().st_mode & 0o777 == 0o700, "the outbox is not 0700"
+    assert path.parent.stat().st_mode & 0o777 == 0o700, "the outbox is not 0700"
     return item
 
 
@@ -172,12 +139,10 @@ def _check_random_name(path: Path) -> None:
     assert name.version == 4, f"file name is not a random (v4) UUID: {path.name}"
 
 
-def saved_items(
-    data_dir: Path, ident: Identity, confirmed: Collection[str]
-) -> list[dict[str, Any]]:
+def saved_items(data_dir: Path, confirmed: Collection[str]) -> list[dict[str, Any]]:
     """Every item in the outbox, each one checked."""
     outbox = data_dir / OUTBOX
-    return [check_file(p, ident, confirmed) for p in files_under(outbox)] if outbox.exists() else []
+    return [check_file(p, confirmed) for p in files_under(outbox)] if outbox.exists() else []
 
 
 # ---------------------------------------------------------------- all writes
@@ -244,7 +209,6 @@ def _check_feedback_item(data: bytes, confirmed: Collection[str]) -> None:
 
 def assert_disk_is_clean(
     root: Path,
-    ident: Identity,
     *,
     confirmed: Collection[str],
     feedback: Collection[str] = (),
@@ -265,12 +229,13 @@ def assert_disk_is_clean(
     def check(path: Path, data: bytes, *, transient: bool) -> None:
         where = f"{'transient ' if transient else ''}{path}"
         assert not leaked(str(path.relative_to(root)), needles), f"needle in the path {where}"
+        check_not_age(path, data)
         if path.parent == data_dir / OUTBOX:
             if transient:
-                assert path.suffix in (".tmp", ".json", ".age"), where
-                item = check_item(data, ident, confirmed)
+                assert path.suffix in (".tmp", ".json"), where
+                item = check_item(data, confirmed)
             else:
-                item = check_file(path, ident, confirmed)
+                item = check_file(path, confirmed)
             rest = {k: v for k, v in item.items() if k not in ("summary", "ticket")}
             data = json.dumps(rest, ensure_ascii=False).encode("utf-8")
         elif path.parent == data_dir / FEEDBACK_QUEUE_DIR:
@@ -281,10 +246,9 @@ def assert_disk_is_clean(
                 assert path.suffix == ".json", where
                 _check_random_name(path)
                 assert path.stat().st_mode & 0o777 == 0o600, f"{where} is not 0600"
-                if not APP_ENCRYPTS:  # TRANSITION: always
-                    seconds = path.stat().st_mtime_ns / 10**9
-                    when = datetime.fromtimestamp(seconds, JST)
-                    assert when.time() == datetime.min.time(), f"{where}: a time of day"
+                seconds = path.stat().st_mtime_ns / 10**9
+                when = datetime.fromtimestamp(seconds, JST)
+                assert when.time() == datetime.min.time(), f"{where}: a time of day"
             return
         elif path.parent == data_dir and path.name in also_allowed:
             pass
@@ -307,6 +271,7 @@ def assert_disk_is_clean(
     for path in watch.written:
         p = path if path.is_absolute() else Path.cwd() / path
         assert p.resolve().is_relative_to(resolved), f"write outside the sandbox: {path}"
+        check_not_age(p, b"")
     for path, mode in watch.created:
         if path.parent.name in (OUTBOX, FEEDBACK_QUEUE_DIR):
             assert mode == 0o600, f"{path.name} was created with mode {mode:o}, not 0600"

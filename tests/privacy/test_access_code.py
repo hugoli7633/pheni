@@ -47,7 +47,7 @@ from app.guard.chain import GuardChain, build_guard
 from app.guard.limits import AccessCodeLimits, GuardLimits, RateLimits
 from app.logs import configure_logging
 from app.web.security import SESSION_COOKIE
-from tests.privacy._disk import Identity
+from tests.privacy._disk import use_real_storage
 from tests.privacy._flows import (
     JA_RAW1,
     JA_RAW2,
@@ -170,7 +170,7 @@ def gated_app(
     if set_code:
         assert cli_set(monkeypatch, data_dir, CODE) == 0
     if real_storage:
-        Identity().configure(monkeypatch)
+        use_real_storage(monkeypatch)
         settings = settings_for(data_dir)
     else:
         settings = settings_for(data_dir, PHENI_DEV_FAKE_STORAGE="1")

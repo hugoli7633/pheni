@@ -45,7 +45,7 @@ from app.guard.ip_rate import ClientAddressResolver, TrustedProxyConfigError
 from app.guard.limits import AccessCodeLimits, GuardLimits, RateLimits
 from app.logs import configure_logging
 
-from ._disk import Identity
+from ._disk import use_real_storage
 from ._flows import FakeLLM, running_app, settings_for
 from ._guard import WriteRecorder, sandbox  # noqa: F401 - fixture
 from ._util import REPO_ROOT, deep_strings
@@ -175,14 +175,13 @@ def ip_app(
     per_day: int = 2,
     wall: WallClock | None = None,
     raise_server_exceptions: bool = True,
-    ident: Identity | None = None,
 ) -> Iterator[Any]:
     """The real app, production guard (access code + IP quota), real storage."""
     data_dir = root / "data"
     if not (data_dir / "access_code.json").exists():
         monkeypatch.setattr("sys.stdin", _Stdin(CODE + "\n"))
         assert access_cli(["--data-dir", str(data_dir), "set"]) == 0
-    (ident or Identity()).configure(monkeypatch)
+    use_real_storage(monkeypatch)
     monkeypatch.delenv("PHENI_TRUSTED_PROXIES", raising=False)
     settings = settings_for(data_dir)
     guard = build_guard(settings, limits=_limits(per_day))

@@ -19,23 +19,20 @@ from fastapi.testclient import TestClient
 
 from app.storage.tickets import VALID_STATUSES, TicketIndex
 
-from ._disk import Identity, identity, saved_items  # noqa: F401 - fixture
+from ._disk import real_storage, saved_items  # noqa: F401 - fixture
 from ._flows import (
     CSRF_RE,
     FB_SUMMARY,
     FEEDBACK_QUEUE_DIR,
-    HANDWRITTEN,
     JA_NOTE,
     JA_RAW1,
     JA_RAW2,
     JA_SUMMARY2,
     NEEDLES,
-    STATIC_FORM_APP,
     ZH_SUMMARY2,
     Browser,
     FakeClock,
     FakeLLM,
-    degraded_flow,
     expect_text_given_back,
     expect_view,
     feedback_flow,
@@ -43,6 +40,7 @@ from ._flows import (
     leaked,
     opinion_flow_ja,
     opinion_flow_zh,
+    paused_opinion_flow,
     queued_feedback,
     running_app,
     settings_for,
@@ -62,7 +60,7 @@ def _ticket_forms(ticket: str) -> list[str]:
     return [ticket, bare, ticket.lower(), bare.lower()]
 
 
-def test_ticket_index_has_no_content_columns(tmp_path, identity: Identity):  # noqa: F811
+def test_ticket_index_has_no_content_columns(tmp_path, real_storage):  # noqa: F811
     data_dir = tmp_path / "data"
     tickets: list[str] = []
     with running_app(data_dir, FakeLLM()) as b:
@@ -76,7 +74,7 @@ def test_ticket_index_has_no_content_columns(tmp_path, identity: Identity):  # n
             assert "受付済み" in b.last
         status_lookup(b, "ZZZZ-ZZZZ-ZZZZ")
     with running_app(data_dir, FakeLLM(fail=["clarify"])) as b:
-        tickets += degraded_flow(b)
+        paused_opinion_flow(b)  # nothing is saved: no index row
 
     # The representative's offline tool later updates a status.
     index = TicketIndex(data_dir / TICKET_DB)
@@ -110,7 +108,7 @@ def test_ticket_index_has_no_content_columns(tmp_path, identity: Identity):  # n
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", updated_at), f"not date-only: {updated_at!r}"
         date.fromisoformat(updated_at)
     assert sorted(r[1] for r in rows) == sorted(["discussing"] + ["received"] * (len(tickets) - 1))
-    assert len(tickets) == (3 if STATIC_FORM_APP else 2)
+    assert len(tickets) == 2
 
     # Raw bytes of the database (and any journal next to it): no ticket id in
     # any typed form, no conversation content.
@@ -131,8 +129,8 @@ def test_ticket_index_has_no_content_columns(tmp_path, identity: Identity):  # n
             or (p.parent == data_dir / FEEDBACK_QUEUE_DIR and p.suffix == ".json")
         ), p
     # Every outbox file is a checked item: one per ticket, confirmed text only.
-    confirmed = (JA_SUMMARY2, ZH_SUMMARY2, *HANDWRITTEN)
-    items = saved_items(data_dir, identity, confirmed)
+    confirmed = (JA_SUMMARY2, ZH_SUMMARY2)
+    items = saved_items(data_dir, confirmed)
     assert sorted(i["ticket"] for i in items) == sorted(tickets)
     assert queued_feedback(data_dir) == [{"lang": "zh", "text": FB_SUMMARY}]
 
@@ -178,7 +176,7 @@ END_PATHS = [
 
 
 @pytest.mark.parametrize("path", END_PATHS)
-def test_state_machine_end_wipes_session(tmp_path, identity, path):  # noqa: F811
+def test_state_machine_end_wipes_session(tmp_path, real_storage, path):  # noqa: F811
     clock = FakeClock()
     settings = settings_for(
         tmp_path / "data",
@@ -204,15 +202,10 @@ def test_state_machine_end_wipes_session(tmp_path, identity, path):  # noqa: F81
             expect_view(b, "answer_question")
             llm.fail = {"clarify", "categorize", "anonymize"}
             r = b.post("/message", {"text": JA_RAW2})
-            if STATIC_FORM_APP:  # TRANSITION
-                expect_view(b, "static_form")
-                b.post("/form", {"summary": "要約 pvsum-wipe", "category": "hours"})
-                expect_view(b, "confirm_summary")
-            else:
-                expect_text_given_back(b, r, JA_RAW2)
-                # Not kept: neither in the session nor anywhere behind it.
-                for text in deep_strings((store, app.state.engine)):
-                    assert not leaked(text, (JA_RAW2, "pvmark-ja-raw2"))
+            expect_text_given_back(b, r, JA_RAW2)
+            # Not kept: neither in the session nor anywhere behind it.
+            for text in deep_strings((store, app.state.engine)):
+                assert not leaked(text, (JA_RAW2, "pvmark-ja-raw2"))
         else:
             _reach_confirm(b)
 
@@ -222,10 +215,10 @@ def test_state_machine_end_wipes_session(tmp_path, identity, path):  # noqa: F81
         assert task_state is not None
         # Positive control: content is there before the end.
         assert _content_in(session), "expected member text in the live session"
-        if path != "abandon_mid_intake" and (path != "llm_failure" or STATIC_FORM_APP):
+        if path not in ("abandon_mid_intake", "llm_failure"):
             assert _content_in(task_state), "expected the summary in the live TaskState"
 
-        if path == "confirm" or (path == "llm_failure" and STATIC_FORM_APP):
+        if path == "confirm":
             b.post("/confirm", {"action": "confirm"})
             expect_view(b, "ticket_issued")
         elif path == "abandon_button":

@@ -19,7 +19,6 @@ refused and recorded, so nothing here can reach the internet.
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import logging
 import os
@@ -40,37 +39,30 @@ from ._util import REPO_ROOT, app_python_files, imported_modules, rel
 
 API_URL = "https://api.anthropic.com/v1/messages"
 KEY = "sk-ant-api03-PRIVACYTEST-Zq7Xw2Lp9Vt4Rk8Nm3Hs6Jd1Fg5"
-T_THEMED, T_DEGRADED, T_UNASSIGNED = "ABCD-EFGH-JKMN", "2345-6789-PQRS", "TUVW-XYZ2-3456"
+T_THEMED, T_THEMED2, T_UNASSIGNED = "ABCD-EFGH-JKMN", "2345-6789-PQRS", "TUVW-XYZ2-3456"
 # Text that only the raw report holds (per-summary listings).
-RAW_ONLY = ("未分類の個別摘要テキスト", "降級した社員直筆の摘要テキスト")
+RAW_ONLY = ("未分類の個別摘要テキスト", "テーマに入った個別摘要テキスト")
 THEME_TITLE, THEME_DESC = "残業代の計算", "残業代の計算方法が分かりにくいという意見。"
 
 
 def _report(*, fallback: bool) -> str:
-    # TRANSITION: "degraded" (hand-written summaries of older versions) in the
-    # records, the group and the stats; ignored by a version without them.
     records = [
-        {"ticket": T_THEMED, "summary": "x", "degraded": False, "date": "2026-11-02"},
-        {"ticket": T_DEGRADED, "summary": RAW_ONLY[1], "degraded": True, "date": "2026-11-10"},
-        {"ticket": T_UNASSIGNED, "summary": RAW_ONLY[0], "degraded": False, "date": "2026-12-01"},
+        {"ticket": T_THEMED, "summary": "x", "date": "2026-11-02"},
+        {"ticket": T_THEMED2, "summary": RAW_ONLY[1], "date": "2026-11-10"},
+        {"ticket": T_UNASSIGNED, "summary": RAW_ONLY[0], "date": "2026-12-01"},
     ]
     theme = summarize_mod.Theme(
-        title=THEME_TITLE, description=THEME_DESC, count=2, ticket_ids=[T_THEMED, T_DEGRADED]
+        title=THEME_TITLE, description=THEME_DESC, count=2, ticket_ids=[T_THEMED, T_THEMED2]
     )
-    group_fields = {f.name for f in dataclasses.fields(summarize_mod.CategoryGroup)}
-    old = {"degraded_tickets": [T_DEGRADED]} if "degraded_tickets" in group_fields else {}
     group = summarize_mod.CategoryGroup(
         category_id="pay",
         label="賃金",
         records=records,
         themes=None if fallback else [theme],
         unassigned=[] if fallback else [records[2]],
-        **old,
     )
     stats = {
         "total": 3,
-        "degraded": 1,
-        "degraded_tickets": [T_DEGRADED],
         "period_from": "2026-11-02",
         "period_to": "2026-12-01",
         "monthly": {"2026-11": 2, "2026-12": 1},
@@ -157,7 +149,7 @@ def test_only_the_prepared_report_reaches_the_api(net, sandbox, fallback):  # no
     share_text = share.read_text(encoding="utf-8")
     raw_text = raw.read_text(encoding="utf-8")
     # Positive controls: the raw report holds everything that must not leave.
-    expected_raw = [T_THEMED, T_DEGRADED, T_UNASSIGNED, RAW_ONLY[0]]
+    expected_raw = [T_THEMED, T_THEMED2, T_UNASSIGNED, RAW_ONLY[0]]
     expected_raw += [RAW_ONLY[1], summarize_mod.LLM_UNAVAILABLE] if fallback else []
     for needle in expected_raw:
         assert needle in raw_text
@@ -169,7 +161,7 @@ def test_only_the_prepared_report_reaches_the_api(net, sandbox, fallback):  # no
 
     wire = req.content.decode("utf-8") + str(req.url)
     wire += "".join(f"{k}:{v}" for k, v in req.headers.items() if k.lower() != "x-api-key")
-    for needle in (T_THEMED, T_DEGRADED, T_UNASSIGNED, *RAW_ONLY):
+    for needle in (T_THEMED, T_THEMED2, T_UNASSIGNED, *RAW_ONLY):
         assert needle not in wire, f"raw-only data in the request: {needle!r}"
     assert summarize_mod.LLM_UNAVAILABLE not in wire
 

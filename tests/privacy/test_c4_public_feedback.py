@@ -42,7 +42,7 @@ from app.logs import configure_logging
 from app.storage import feedback_issues, github_issues
 from app.storage.submit_hook import StorageBackend, build_storage
 
-from ._disk import identity  # noqa: F401 - fixture
+from ._disk import real_storage  # noqa: F401 - fixture
 from ._flows import (
     FB_RAW,
     FB_SUMMARY,
@@ -51,13 +51,13 @@ from ._flows import (
     TICKET_RE,
     Browser,
     FakeLLM,
-    degraded_feedback_flow,
-    degraded_flow,
     expect_view,
     feedback_flow,
     leaked,
     opinion_flow_ja,
     opinion_flow_zh,
+    paused_feedback_flow,
+    paused_opinion_flow,
     queued_feedback,
     running_app,
     settings_for,
@@ -179,7 +179,7 @@ def _notice_before_button(html: str) -> str:
 
 
 @pytest.mark.parametrize("lang", ["ja", "zh"])
-def test_confirm_page_says_feedback_is_public_before_the_button(tmp_path, identity, lang):  # noqa: F811
+def test_confirm_page_says_feedback_is_public_before_the_button(tmp_path, real_storage, lang):  # noqa: F811
     with running_app(tmp_path / "data", FakeLLM()) as b:
         b.start("feedback", lang)
         b.post("/message", {"text": FB_RAW})
@@ -197,7 +197,7 @@ def test_confirm_page_says_feedback_is_public_before_the_button(tmp_path, identi
 
 
 @pytest.mark.parametrize("lang", ["ja", "zh"])
-def test_guide_explains_public_feedback(tmp_path, identity, lang):  # noqa: F811
+def test_guide_explains_public_feedback(tmp_path, real_storage, lang):  # noqa: F811
     with running_app(tmp_path / "data", FakeLLM()) as b:
         b.c.cookies.set("pheni_lang", lang)
         b.get("/?guide=1")
@@ -209,7 +209,7 @@ def test_guide_explains_public_feedback(tmp_path, identity, lang):  # noqa: F811
 # ---------------------------------------------------------------- 2. issue content
 
 
-def test_issue_holds_only_the_confirmed_text_and_language(tmp_path, identity, logs):  # noqa: F811
+def test_issue_holds_only_the_confirmed_text_and_language(tmp_path, real_storage, logs):  # noqa: F811
     data_dir = tmp_path / "data"
     github = GitHubMock()
     tickets: list[str] = []
@@ -223,8 +223,8 @@ def test_issue_holds_only_the_confirmed_text_and_language(tmp_path, identity, lo
         assert github.requests == [], "published right at confirmation (timing link)"
         result = _drain(b)
     with running_app(data_dir, FakeLLM(fail=["clarify", "anonymize"])) as b:
-        tickets += degraded_flow(b)
-        tickets += degraded_feedback_flow(b)
+        paused_opinion_flow(b)
+        paused_feedback_flow(b)
 
     assert result.published == 2 and queued_feedback(data_dir) == []
     today = datetime.now(JST).date().isoformat()
@@ -275,7 +275,7 @@ class InjectionLLM:
         )
 
 
-def test_issue_text_cannot_ping_reference_link_or_break_out(tmp_path, identity):  # noqa: F811
+def test_issue_text_cannot_ping_reference_link_or_break_out(tmp_path, real_storage):  # noqa: F811
     data_dir = tmp_path / "data"
     github = GitHubMock()
     with running_app(data_dir, InjectionLLM(), storage=_storage(data_dir, github)) as b:
@@ -312,7 +312,7 @@ def test_issue_text_cannot_ping_reference_link_or_break_out(tmp_path, identity):
     [None, GitHubMock(status=401), GitHubMock(status=503), GitHubMock(error=httpx.ConnectError)],
     ids=["no_token", "http_401", "http_503", "network"],
 )
-def test_without_github_feedback_waits_in_the_queue(tmp_path, identity, logs, github):  # noqa: F811
+def test_without_github_feedback_waits_in_the_queue(tmp_path, real_storage, logs, github):  # noqa: F811
     data_dir = tmp_path / "data"
     with running_app(data_dir, FakeLLM(), storage=_storage(data_dir, github)) as b:
         feedback_flow(b, "ja")  # the member sees the normal "received" page
@@ -340,7 +340,7 @@ def test_without_github_feedback_waits_in_the_queue(tmp_path, identity, logs, gi
 # ---------------------------------------------------------------- 5. not published
 
 
-def test_opinions_and_degraded_feedback_never_reach_github(tmp_path, identity):  # noqa: F811
+def test_opinions_and_unanonymised_feedback_never_reach_github(tmp_path, real_storage):  # noqa: F811
     data_dir = tmp_path / "data"
     github = GitHubMock()
     storage = _storage(data_dir, github)
@@ -350,8 +350,8 @@ def test_opinions_and_degraded_feedback_never_reach_github(tmp_path, identity): 
         _drain(b)
     storage = _storage(data_dir, github)
     with running_app(data_dir, FakeLLM(fail=["clarify", "anonymize"]), storage=storage) as b:
-        degraded_flow(b)
-        degraded_feedback_flow(b)
+        paused_opinion_flow(b)
+        paused_feedback_flow(b)
         _drain(b)
     assert github.requests == []
     assert queued_feedback(data_dir) == []
@@ -360,7 +360,7 @@ def test_opinions_and_degraded_feedback_never_reach_github(tmp_path, identity): 
 # ---------------------------------------------------------------- 6. token secrecy
 
 
-def test_token_never_logged_shown_or_in_errors(tmp_path, identity, monkeypatch, logs, capfd):  # noqa: F811
+def test_token_never_logged_shown_or_in_errors(tmp_path, real_storage, monkeypatch, logs, capfd):  # noqa: F811
     data_dir = tmp_path / "data"
     monkeypatch.setenv("PHENI_GITHUB_ISSUE_TOKEN", TOKEN)
     from app.config import load_settings

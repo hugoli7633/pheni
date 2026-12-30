@@ -37,8 +37,8 @@ from .test_c3_chat_endpoints import (  # noqa: F401 - fixtures
     IPV4,
     IPV6,
     LINE_RE,
-    identity,
     logs,
+    real_storage,
 )
 
 CTL_MARK = "pvmark-ctl"
@@ -53,7 +53,7 @@ MALFORMED_CONTROL = [
 
 
 @pytest.mark.parametrize("lang", ["ja", "zh"])
-def test_guard_rejections_log_no_content(tmp_path, identity, logs, capfd, lang):  # noqa: F811
+def test_guard_rejections_log_no_content(tmp_path, real_storage, logs, capfd, lang):  # noqa: F811
     stream, raw = logs
     data_dir = tmp_path / "data"
     data_dir.mkdir()
