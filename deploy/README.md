@@ -5,7 +5,7 @@
 | `caddy/` | `Caddyfile` (no access log) + static bilingual `maintenance.html` | P2 |
 | `macos/` | launchd LaunchAgents + wrappers + install/uninstall, Tailscale Funnel notes ([funnel.md](macos/funnel.md)), go-live [checklist](macos/checklist.md) | P1/P2 |
 | `edge/` | the optional self-hosted public entry: HAProxy config and [guide](edge/README.md) | P2 |
-| `linux/` | systemd unit / docker compose | P2 |
+| `linux/` | systemd services for an ordinary Linux server: [guide](linux/README.md), install/uninstall, [checklist](linux/checklist.md) | P2 |
 
 Deployment is manual and goes through PR + CI + human review (see CLAUDE.md).
 Agents never deploy. Set `PHENI_COMMIT_SHA` to the deployed commit so the page
@@ -22,6 +22,13 @@ Funnel HTTPS exposure of Caddy `:8088`, and the go-live
 [macos/checklist.md](macos/checklist.md). The app itself only knows
 `PHENI_LLM_BASE_URL`, so the model job can be swapped for any other
 OpenAI-compatible runtime.
+
+## Linux
+
+Start at [linux/README.md](linux/README.md): app, Caddy and the daily upload as
+systemd services of a user without login, for a small server (Debian 12, about
+1 GB). The model runs on another machine of your own. The same wrappers
+(`macos/run-*.sh`), Caddyfile and log filter are used as on the Mac.
 
 ## Two public entries
 
@@ -150,7 +157,7 @@ on PATH (it skips with a reason otherwise).
   `tests/privacy/test_repo_hygiene.py` enforces this).
 - Caddy's own messages do name client addresses in some cases (a reply that breaks
   off is logged with the request and its `X-Forwarded-For`). `run-caddy.sh`
-  therefore passes them through `caddy/stderr-filter.awk`, for both entries: it
+  (macOS and Linux) therefore passes them through `caddy/stderr-filter.awk`, for both entries: it
   keeps level, logger and message, and errors of certificate management, without
   IP addresses and with the hour only. Run Caddy with this filter in any other
   deployment too.

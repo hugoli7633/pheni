@@ -1,0 +1,18 @@
+# The chat service. Hardening, swap and core dumps: pheni-.service.d/common.conf.
+[Unit]
+Description=pheni chat service
+Documentation=file:///opt/pheni/deploy/linux/README.md
+After=network.target
+# Keep trying for ever, like launchd's KeepAlive.
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/opt/pheni/deploy/linux/run.sh app
+Restart=always
+RestartSec=10
+TimeoutStopSec=20
+# It needs neither the Google Drive token nor the certificates.
+InaccessiblePaths=-/var/lib/pheni/.config -/var/lib/pheni/.local
+
+[Install]
+WantedBy=multi-user.target

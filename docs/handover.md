@@ -205,6 +205,9 @@ topics:
 
 ## 4. 运维（在 Mac mini 上）
 
+如果服务装在 Linux 服务器上，安装、更新和卸载见 `deploy/linux/README.md`，那里有一张本节命令的
+对照表；其余规则（访问码、token、上传、公告）相同。
+
 ### 4.1 安装 / 卸载
 
 先创建 env 文件（wrapper 没有它会拒绝启动；必须 `chmod 600`）。0.1.14 之前的 env 文件里

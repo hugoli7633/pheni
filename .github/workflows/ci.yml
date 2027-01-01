@@ -25,13 +25,13 @@ jobs:
   unit:
     runs-on: ubuntu-latest
     env:
-      # Fail instead of skipping when caddy, haproxy or pebble is missing.
+      # Fail instead of skipping when caddy, haproxy, pebble or mawk is missing.
       PHENI_REQUIRE_PROXIES: "1"
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
-      - run: scripts/ci_install_proxies.sh caddy haproxy pebble
+      - run: scripts/ci_install_proxies.sh caddy haproxy pebble mawk
       - run: uv run pytest tests/unit
 
   privacy:
@@ -82,3 +82,12 @@ jobs:
         if: steps.browsers.outputs.cache-hit == 'true'
         run: uv run --with "playwright==$PLAYWRIGHT_VERSION" playwright install-deps chromium
       - run: uv run --with "playwright==$PLAYWRIGHT_VERSION" pytest tests/e2e -v
+
+  linux-install:
+    # deploy/linux on a real systemd: install, crash, upload, rotation, update,
+    # uninstall. Not a required check.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+      - run: sudo env CI=true scripts/ci_linux_install.sh

@@ -4,7 +4,8 @@
 # launchd cannot source an env file, so this script sources the 0600 env file
 # (default: ~/.config/pheni/pheni.env, override with PHENI_ENV_FILE), checks
 # it, and execs "uv run python -m app" (uv path via PHENI_UV, set by the
-# rendered plist; falls back to PATH).
+# rendered plist; falls back to PATH). With PHENI_PYTHON set (Linux,
+# deploy/linux/run.sh) it execs that interpreter instead, without uv.
 #
 # Privacy: nothing below ever prints an env value — only fixed messages and
 # file paths. The app itself logs only event / duration / error code.
@@ -14,6 +15,7 @@ umask 077
 REPO_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd) || exit 1
 ENV_FILE=${PHENI_ENV_FILE:-${HOME:?HOME is not set}/.config/pheni/pheni.env}
 UV=${PHENI_UV:-uv}
+PYTHON=${PHENI_PYTHON:-}
 
 die() {
 	printf 'pheni run-app: %s\n' "$1" >&2
@@ -38,4 +40,5 @@ set -a
 set +a
 
 cd "$REPO_DIR" || die "cannot cd to $REPO_DIR"
+[ -z "$PYTHON" ] || exec "$PYTHON" -m app
 exec "$UV" run python -m app
