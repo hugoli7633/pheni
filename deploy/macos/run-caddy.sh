@@ -124,7 +124,13 @@ edge_setup() {
 # signals and exit codes are Caddy's. The filter ends when Caddy does.
 PIPE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pheni-caddy.XXXXXX") || die "cannot create a temp dir"
 mkfifo -m 600 "$PIPE_DIR/stderr" || die "cannot create the log pipe"
-LC_ALL=C awk -f deploy/caddy/stderr-filter.awk <"$PIPE_DIR/stderr" >&2 &
+# mawk (Debian's awk) would hold messages back until it has read 4 KB of them,
+# and then give them the wrong hour.
+case $(awk -W version 2>/dev/null </dev/null) in
+mawk*) set -- -W interactive ;;
+*) set -- ;;
+esac
+LC_ALL=C awk "$@" -f deploy/caddy/stderr-filter.awk <"$PIPE_DIR/stderr" >&2 &
 exec 3>"$PIPE_DIR/stderr"
 rm -rf "$PIPE_DIR"
 exec "$CADDY" run --config deploy/caddy/Caddyfile --adapter caddyfile 2>&3 3>&-

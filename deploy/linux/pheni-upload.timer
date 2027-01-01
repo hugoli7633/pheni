@@ -1,0 +1,12 @@
+[Unit]
+Description=pheni daily upload at 04:00 Japan time
+Documentation=file:///opt/pheni/deploy/linux/README.md
+
+[Timer]
+# Japan time, whatever the time zone of the server is.
+OnCalendar=*-*-* 04:00:00 Asia/Tokyo
+# Switched off at 04:00: runs once after the next start.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

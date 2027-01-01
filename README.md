@@ -35,7 +35,7 @@ scripts/           dev_run.sh, model evaluation, privacy PR scope check
 prompts/           public per-state prompts
 config/            limits / categories / announcements tables
 cli/               representative's offline tools
-deploy/            caddy (no access log), macos, edge (self-hosted entry), linux
+deploy/            caddy (no access log), macos, linux (systemd), edge (self-hosted entry)
 tests/privacy/     privacy constraint tests (protected, see CLAUDE.md)
 tests/unit/        everything else
 docs/              handover and member-facing docs
@@ -100,7 +100,8 @@ configured access code
 Members reach it through Tailscale Funnel and, optionally, through a self-hosted
 entry on an own domain: a small server that forwards TCP and cannot decrypt it
 ([deploy/edge/README.md](deploy/edge/README.md)). TLS ends on the Mac mini either
-way.
+way. To run it on a Linux server instead, see
+[deploy/linux/README.md](deploy/linux/README.md).
 
 ### Web layer notes
 

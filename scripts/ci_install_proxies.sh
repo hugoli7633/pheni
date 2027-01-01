@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install the proxies the tests run against (CI, Linux amd64 only):
-#   ci_install_proxies.sh caddy [haproxy] [pebble]
+#   ci_install_proxies.sh caddy [haproxy] [pebble] [mawk]
 # Caddy is the version the deployment uses. Downloads are pinned by checksum.
 set -eu
 
@@ -32,6 +32,10 @@ for name in "$@"; do
 	haproxy)
 		sudo apt-get update -qq
 		sudo apt-get install -y -qq --no-install-recommends haproxy
+		;;
+	mawk)
+		# Debian's awk, for Caddy's log filter (GitHub's Ubuntu has gawk).
+		sudo apt-get install -y -qq --no-install-recommends mawk
 		;;
 	pebble)
 		base=https://github.com/letsencrypt/pebble/releases/download/$PEBBLE_VERSION

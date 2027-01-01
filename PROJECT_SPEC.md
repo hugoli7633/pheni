@@ -50,7 +50,7 @@
    ▼
 [LLM 后端]（OpenAI 兼容 API，地址可配置）
    Mac：Ollama / llama.cpp / MLX 原生运行
-   Linux/云：容器或 GPU 实例
+   Linux/云：自己运行的任意 OpenAI 兼容服务（本机或私有网络里的另一台机器）
    ▼
 [存储]
    ├─ 已确认的脱敏摘要（明文，访问受限）→ rclone → 代表个人 Google Drive
@@ -212,6 +212,10 @@ agent 不能直接部署，也不能修改 `tests/privacy/` 下的测试。如�
   - 对外暴露：Tailscale Funnel（一直保留）；加上可选的自建入口 `deploy/edge/`，作为主网址。
     入口服务器在美国（Google Cloud），只转发 TCP，必须关闭 VPC 流量日志。
   - 要关闭睡眠、开启断电自动重启，建议配一台 UPS。
+- **Linux 服务器**（`deploy/linux/`，原生 systemd，参考环境 Debian 12、约 1 GB 内存）：
+  - App、Caddy 和每日上传以无登录权限的专用用户运行，只能写数据目录。
+  - 对话不进入交换分区，也不产生 core dump；服务输出不进 journald（它会记录精确时间）。
+  - 1 GB 的机器放不下模型：模型在自己运行的另一台机器上，经加密的私有网络访问。不得改用外部 AI API。
 - **可移植**：
   - 所有配置走环境变量和 `config/`。
   - LLM 只依赖一个 OpenAI 兼容 endpoint。
@@ -239,7 +243,7 @@ agent 不能直接部署，也不能修改 `tests/privacy/` 下的测试。如�
 ├─ deploy/
 │  ├─ macos/              launchd、Funnel 配置、ACME 账号脚本
 │  ├─ edge/               自建入口服务器（HAProxy）
-│  ├─ linux/              systemd / compose
+│  ├─ linux/              systemd 服务、安装 / 卸载脚本、上线检查表
 │  └─ caddy/              Caddyfile + maintenance.html
 ├─ tests/
 │  ├─ privacy/            隐私约束测试（受保护）

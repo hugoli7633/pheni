@@ -1,0 +1,21 @@
+# The reverse proxy, on loopback only. It starts without the app on purpose: it
+# shows the maintenance page while the app is down. What members send passes
+# through its memory, so the rules of pheni-.service.d/common.conf matter here
+# as much as for the app.
+[Unit]
+Description=pheni reverse proxy (Caddy)
+Documentation=file:///opt/pheni/deploy/linux/README.md
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/opt/pheni/deploy/linux/run.sh caddy
+Restart=always
+RestartSec=10
+TimeoutStopSec=20
+# SIGTERM to Caddy only: the log filter next to it ends when Caddy does.
+KillMode=mixed
+InaccessiblePaths=-/var/lib/pheni/outbox -/var/lib/pheni/feedback-issues -/var/lib/pheni/.config/rclone
+
+[Install]
+WantedBy=multi-user.target

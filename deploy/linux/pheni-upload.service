@@ -1,0 +1,13 @@
+# Moves the confirmed opinions of completed days to the representative's Google
+# Drive. Started by pheni-upload.timer. A failed upload is tried again by the
+# script (6 times, 10 minutes apart); after that the files wait for the next day.
+[Unit]
+Description=pheni daily upload of confirmed opinions
+Documentation=file:///opt/pheni/deploy/linux/README.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/pheni/deploy/linux/run.sh upload
+InaccessiblePaths=-/var/lib/pheni/feedback-issues -/var/lib/pheni/.local/share/pheni-tls

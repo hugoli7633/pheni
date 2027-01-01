@@ -35,7 +35,7 @@ scripts/           dev_run.sh, model evaluation, privacy PR scope check
 prompts/           public per-state prompts
 config/            limits / categories / announcements tables
 cli/               representative's offline tools
-deploy/            caddy (no access log), macos, edge (self-hosted entry), linux
+deploy/            caddy (no access log), macos, linux (systemd), edge (self-hosted entry)
 tests/privacy/     privacy constraint tests (protected, see CLAUDE.md)
 tests/unit/        everything else
 docs/              handover and member-facing docs
@@ -96,6 +96,7 @@ python -m app
 
 社员通过 Tailscale Funnel 访问；也可以另外启用一个使用自己域名的自建入口：一台只转发 TCP、
 无法解密的小服务器（[deploy/edge/README.md](deploy/edge/README.md)）。两种方式的 TLS 都在 Mac mini 上终结。
+要改在 Linux 服务器上运行，见 [deploy/linux/README.md](deploy/linux/README.md)。
 
 ### Web 层说明
 
